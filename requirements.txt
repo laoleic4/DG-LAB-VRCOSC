@@ -12,3 +12,5 @@ aiohttp
 requests
 packaging
 zeroconf
+# 蓝牙直连（V3 主机）功能依赖；不装也不影响 WebSocket 模式
+bleak

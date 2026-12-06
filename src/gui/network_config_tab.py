@@ -15,6 +15,8 @@ from qasync import asyncio
 from pythonosc import osc_server, dispatcher, udp_client
 from i18n import translate as _, language_signals, LANGUAGES, get_current_language, set_language
 from services.ogb_enabled_service import OGBEnabledService
+from dglab_bluetooth import BluetoothDGClient
+from gui.bluetooth_panel import BluetoothPanel
 
 import functools # Use the built-in functools module
 import sys
@@ -49,6 +51,21 @@ class NetworkConfigTab(QWidget):
         # 创建网络配置组
         self.network_config_group = QGroupBox(str(_("network_tab.title")))
         self.form_layout = QFormLayout()
+
+        # 连接方式：WebSocket（扫码）或蓝牙直连
+        self.connection_mode_combo = QComboBox()
+        self.connection_mode_combo.setLocale(
+            QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
+        )
+        self.connection_mode_combo.addItem(str(_("network_tab.mode_websocket")), 'websocket')
+        self.connection_mode_combo.addItem(str(_("network_tab.mode_bluetooth")), 'bluetooth')
+        saved_mode = self.main_window.settings.get('connection_mode', 'websocket')
+        for i in range(self.connection_mode_combo.count()):
+            if self.connection_mode_combo.itemData(i) == saved_mode:
+                self.connection_mode_combo.setCurrentIndex(i)
+                break
+        self.connection_mode_combo.currentIndexChanged.connect(self.on_connection_mode_changed)
+        self.form_layout.addRow(str(_("network_tab.connection_mode")) + ":", self.connection_mode_combo)
 
         # 网卡选择
         self.ip_combobox = QComboBox()
@@ -153,6 +170,12 @@ class NetworkConfigTab(QWidget):
         # 将网络配置组添加到左侧配置布局, 设置stretch=0
         self.config_layout.addWidget(self.network_config_group, 0)
 
+        # 蓝牙直连面板（仅在蓝牙模式下可见）
+        self.bluetooth_panel = BluetoothPanel(self.main_window, self._create_bluetooth_client)
+        self.bluetooth_panel.on_client_ready = self._on_bluetooth_client_ready
+        self.bluetooth_panel.on_client_lost = self._on_bluetooth_client_lost
+        self.config_layout.addWidget(self.bluetooth_panel, 0)
+
         # 创建语言设置区域
         self.language_layout = QHBoxLayout()
         self.language_label = QLabel(str(_("main.settings.language")) + ":")
@@ -213,6 +236,7 @@ class NetworkConfigTab(QWidget):
         # 监听语言变更信号以更新UI
         language_signals.language_changed.connect(self.update_ui_texts)
         self._update_osc_mode_visibility()
+        self._update_mode_visibility()
         self.refresh_osc_status()
         self._update_start_button()
 
@@ -278,11 +302,12 @@ class NetworkConfigTab(QWidget):
 
     def _update_start_button(self):
         busy = self._server_is_busy()
+        bluetooth_mode = self._current_mode() == 'bluetooth'
         remote_enabled = self.enable_remote_checkbox.isChecked()
         remote_address = self.remote_address_edit.text()
-        valid = bool(self.ip_combobox.currentText()) and (
+        valid = bluetooth_mode or (bool(self.ip_combobox.currentText()) and (
             not remote_enabled or self.validate_ip_address(remote_address)
-        )
+        ))
         self.start_button.setEnabled(not busy and valid)
         if busy:
             text_key = "network_tab.started" if self._server_started else "network_tab.starting"
@@ -293,10 +318,11 @@ class NetworkConfigTab(QWidget):
         self.start_button.setStyleSheet(f"background-color: {color}; color: white;")
 
         for widget in (self.ip_combobox, self.port_spinbox, self.osc_auto_checkbox,
-                       self.osc_port_spinbox, self.enable_remote_checkbox):
+                       self.osc_port_spinbox, self.enable_remote_checkbox,
+                       self.connection_mode_combo):
             widget.setEnabled(not busy)
-        self.remote_address_edit.setEnabled(not busy and remote_enabled)
-        self.get_public_ip_button.setEnabled(not busy and remote_enabled)
+        self.remote_address_edit.setEnabled(not busy and remote_enabled and not bluetooth_mode)
+        self.get_public_ip_button.setEnabled(not busy and remote_enabled and not bluetooth_mode)
 
     def _update_osc_mode_visibility(self):
         manual = not self.osc_auto_checkbox.isChecked()
@@ -353,26 +379,33 @@ class NetworkConfigTab(QWidget):
         self.refresh_osc_status()
 
     def start_server(self):
-        """启动 WebSocket 服务器"""
+        """启动连接（WebSocket 服务端或蓝牙直连）"""
         if self._server_is_busy():
             return
-        # 验证远程地址（如果启用）
-        if self.enable_remote_checkbox.isChecked():
+        bluetooth_mode = self._current_mode() == 'bluetooth'
+        # 验证远程地址（如果启用，仅 WebSocket 模式）
+        if not bluetooth_mode and self.enable_remote_checkbox.isChecked():
             remote_address = self.remote_address_edit.text()
             if not self.validate_ip_address(remote_address):
                 self._update_start_button()
                 return
-        if not self.ip_combobox.currentText():
+        if not bluetooth_mode and not self.ip_combobox.currentText():
             self._update_start_button()
             return
-    
-        selected_ip = self.ip_combobox.currentText().split(": ")[-1]
-        selected_port = self.port_spinbox.value()
+
+        if bluetooth_mode:
+            selected_ip = '127.0.0.1'
+            selected_port = 0
+            logger.info("正在启动蓝牙直连模式")
+        else:
+            selected_ip = self.ip_combobox.currentText().split(": ")[-1]
+            selected_port = self.port_spinbox.value()
+            logger.info("正在启动 WebSocket 服务器，监听地址: %s:%s，OSC 模式: %s",
+                        selected_ip, selected_port,
+                        "自动发现" if self.osc_auto_checkbox.isChecked() else f"手动 {self.osc_port_spinbox.value()}")
         osc_port = None if self.osc_auto_checkbox.isChecked() else self.osc_port_spinbox.value()
         self._server_error = None
         self._server_started = False
-        logger.info("正在启动 WebSocket 服务器，监听地址: %s:%s，OSC 模式: %s",
-                    selected_ip, selected_port, "自动发现" if osc_port is None else f"手动 {osc_port}")
         try:
             loop = asyncio.get_running_loop()
             self._server_task = loop.create_task(self.run_server(selected_ip, selected_port, osc_port))
@@ -388,6 +421,12 @@ class NetworkConfigTab(QWidget):
         controller = None
         osc_client = None
         try:
+            if self._current_mode() == 'bluetooth':
+                # 蓝牙模式的清理在 run_bluetooth_mode 内部完成，
+                # 这里不把 controller 回填到局部变量，避免 finally 重复关闭。
+                await self.run_bluetooth_mode(osc_port)
+                return
+
             async with DGLabWSServer(ip, port, 60) as server:
                 client = server.new_local_client()
                 logger.info("WebSocket 客户端已初始化")
@@ -404,45 +443,8 @@ class NetworkConfigTab(QWidget):
                 qrcode_image = self.generate_qrcode(url)
                 self.update_qrcode(qrcode_image)
 
-                # 自动模式持续等待 VRChat；启动失败时报告错误，由用户决定是否使用手动模式。
-                if osc_port is None:
-                    from services.oscquery_service import OSCQueryService
-                    self.oscquery_service = OSCQueryService("DG-LAB-VRCOSC")
-                    dynamic_osc_port = await self.oscquery_service.start(self.dispatcher)
-                    osc_client = self.oscquery_service.get_vrc_client()
-                    logger.info(f"OSCQuery 服务已启动 - 监听 127.0.0.1:{dynamic_osc_port}，等待 VRChat 自动发现")
-                else:
-                    # 显式手动模式；仅允许本机 VRChat 访问。
-                    osc_server_instance = osc_server.AsyncIOOSCUDPServer(
-                        ("127.0.0.1", osc_port), self.dispatcher, asyncio.get_running_loop()
-                    )
-                    osc_transport, osc_protocol = await osc_server_instance.create_serve_endpoint()
-                    logger.info(f"使用固定端口模式 - OSC 服务器监听 127.0.0.1:{osc_port}")
-                    self._osc_transport = osc_transport  # 保存引用以便清理
-                    self._osc_protocol = osc_protocol
-                    osc_client = udp_client.SimpleUDPClient("127.0.0.1", 9000)
-
-                # Initialize controller
-                controller = DGLabController(client, osc_client, self.main_window)
-                self.main_window.controller = controller
-                logger.info("DGLabController 已初始化")
-                self.ogb_enabled_service = OGBEnabledService(osc_client)
-                self.ogb_enabled_service.start()
-                logger.info("OGB_ENABLED 兼容心跳已启动")
-                # After controller initialization, bind settings
-                self.main_window.controller_settings_tab.bind_controller_settings()
-                self.main_window.sps_config_tab.apply_bindings_to_controller()
-                # 确保UI状态与控制器状态同步
-                self.main_window.controller_settings_tab.sync_from_controller()
-
-                # 连接 addresses_updated 信号到 update_osc_mappings 方法
-                if not self._mappings_connected:
-                    self.main_window.osc_parameters_tab.addresses_updated.connect(self.update_osc_mappings)
-                    self._mappings_connected = True
-                # 初始化 OSC 映射，包括面板控制和自定义地址
-                self._clear_osc_mappings()
-                self.update_osc_mappings(controller)
-                self.main_window.sps_config_tab.schedule_auto_refresh("osc_started", delay_ms=1000)
+                # OSC 服务 + 控制器初始化（蓝牙模式复用同一套逻辑）
+                controller, osc_client = await self._attach_controller(client, osc_port)
                 self._server_started = True
                 self._update_start_button()
                 self.refresh_osc_status()
@@ -513,6 +515,241 @@ class NetworkConfigTab(QWidget):
                         self.refresh_osc_status()
 
 
+
+    # ============ 连接模式：WebSocket / 蓝牙直连 ============
+
+    def _current_mode(self) -> str:
+        """当前连接方式：'websocket' 或 'bluetooth'"""
+        return self.connection_mode_combo.currentData() or 'websocket'
+
+    def on_connection_mode_changed(self, _index=None):
+        """切换连接方式时更新可见控件并保存设置"""
+        self.main_window.settings['connection_mode'] = self._current_mode()
+        save_settings(self.main_window.settings)
+        self._update_mode_visibility()
+        self._update_start_button()
+        self.refresh_osc_status()
+
+    def _update_mode_visibility(self):
+        """蓝牙模式下隐藏 WebSocket 专属控件，WebSocket 模式下隐藏蓝牙面板"""
+        bluetooth_mode = self._current_mode() == 'bluetooth'
+        self.bluetooth_panel.setVisible(bluetooth_mode)
+        self.qrcode_label.setVisible(not bluetooth_mode)
+
+        websocket_rows = (
+            self.ip_combobox,
+            self.port_spinbox,
+            self.remote_address_layout,
+        )
+        for field in websocket_rows:
+            self._set_form_row_visible(field, not bluetooth_mode)
+
+        if bluetooth_mode:
+            # 蓝牙模式下 ndns 二维码区域没有意义，清空提示
+            self.qrcode_label.clear()
+
+    def _set_form_row_visible(self, field, visible: bool):
+        """隐藏/显示 QFormLayout 中的一整行（Qt 6.4+ 提供 setRowVisible）"""
+        setter = getattr(self.form_layout, 'setRowVisible', None)
+        if setter is not None:
+            try:
+                setter(field, visible)
+                return
+            except (TypeError, RuntimeError):
+                pass
+
+        # 旧版本回退：手动隐藏标签与字段控件
+        label = self.form_layout.labelForField(field)
+        if label is not None:
+            label.setVisible(visible)
+
+        if hasattr(field, 'setVisible'):
+            field.setVisible(visible)
+        elif isinstance(field, QHBoxLayout):
+            for index in range(field.count()):
+                item = field.itemAt(index)
+                widget = item.widget()
+                if widget is not None:
+                    widget.setVisible(visible)
+        elif isinstance(field, QWidget):
+            field.setVisible(visible)
+
+    async def _attach_controller(self, client, osc_port: int | None):
+        """启动 OSC 服务并把 client 挂到 DGLabController，返回 (controller, osc_client)"""
+        if osc_port is None:
+            from services.oscquery_service import OSCQueryService
+            self.oscquery_service = OSCQueryService("DG-LAB-VRCOSC")
+            dynamic_osc_port = await self.oscquery_service.start(self.dispatcher)
+            osc_client = self.oscquery_service.get_vrc_client()
+            logger.info(f"OSCQuery 服务已启动 - 监听 127.0.0.1:{dynamic_osc_port}，等待 VRChat 自动发现")
+        else:
+            # 显式手动模式；仅允许本机 VRChat 访问。
+            osc_server_instance = osc_server.AsyncIOOSCUDPServer(
+                ("127.0.0.1", osc_port), self.dispatcher, asyncio.get_running_loop()
+            )
+            osc_transport, osc_protocol = await osc_server_instance.create_serve_endpoint()
+            logger.info(f"使用固定端口模式 - OSC 服务器监听 127.0.0.1:{osc_port}")
+            self._osc_transport = osc_transport  # 保存引用以便清理
+            self._osc_protocol = osc_protocol
+            osc_client = udp_client.SimpleUDPClient("127.0.0.1", 9000)
+
+        controller = DGLabController(client, osc_client, self.main_window)
+        self.main_window.controller = controller
+        logger.info("DGLabController 已初始化")
+
+        self.ogb_enabled_service = OGBEnabledService(osc_client)
+        self.ogb_enabled_service.start()
+        logger.info("OGB_ENABLED 兼容心跳已启动")
+
+        # After controller initialization, bind settings
+        self.main_window.controller_settings_tab.bind_controller_settings()
+        self.main_window.sps_config_tab.apply_bindings_to_controller()
+        # 确保UI状态与控制器状态同步
+        self.main_window.controller_settings_tab.sync_from_controller()
+
+        # 连接 addresses_updated 信号到 update_osc_mappings 方法
+        if not self._mappings_connected:
+            self.main_window.osc_parameters_tab.addresses_updated.connect(self.update_osc_mappings)
+            self._mappings_connected = True
+        # 初始化 OSC 映射，包括面板控制和自定义地址
+        self._clear_osc_mappings()
+        self.update_osc_mappings(controller)
+        self.main_window.sps_config_tab.schedule_auto_refresh("osc_started", delay_ms=1000)
+
+        return controller, osc_client
+
+    async def run_bluetooth_mode(self, osc_port: int | None):
+        """蓝牙直连模式：等待设备连接，连接后挂上控制器并保持运行
+
+        设备断开后不断开控制器，继续等待面板重新连接，
+        这样 OSC 映射、波形设置等上层状态都不必重建。
+        """
+        logger.info("使用蓝牙直连模式，等待设备连接...")
+        self.qrcode_label.clear()
+        self.bluetooth_panel.setVisible(True)
+
+        connected = asyncio.Event()
+        self._bluetooth_connected_event = connected
+
+        client = self.bluetooth_panel.ensure_client()
+        client.set_connected_callback(lambda: self._bluetooth_event(connected))
+
+        controller = None
+        osc_client = None
+        try:
+            while True:
+                if not getattr(client, 'is_connected', False):
+                    connected.clear()
+                    await connected.wait()
+
+                if controller is None:
+                    controller, osc_client = await self._attach_controller(client, osc_port)
+                    self._wire_bluetooth_strength(client, controller)
+                    # 控制器已就绪，但没连上设备前不能算上线
+                    self._server_started = True
+                    self._update_start_button()
+                    self.refresh_osc_status()
+
+                # 蓝牙只在强度变化时回 B1，主动推一次快照，
+                # 让控制器的 last_strength / 滑动条范围立即就绪。
+                await client.emit_current_strength()
+                self._mark_bluetooth_online(True)
+
+                # 一直等到设备断开
+                while getattr(client, 'is_connected', False):
+                    await asyncio.sleep(0.5)
+
+                logger.info("蓝牙设备已断开，等待重新连接")
+                self._mark_bluetooth_online(False)
+                if controller is not None:
+                    controller.app_status_online = False
+        finally:
+            if controller is not None:
+                await controller.close()
+                if self.main_window.controller is controller:
+                    self.main_window.controller = None
+                # 外层 run_server 的 controller 局部变量仍是 None，
+                # 因此 OSC 映射与在线状态必须在这里收回，避免残留指向已关闭的控制器。
+                self._clear_osc_mappings()
+                self.update_connection_status(False)
+            try:
+                if self.ogb_enabled_service:
+                    await self.ogb_enabled_service.stop()
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"停止 OGB 心跳失败: {exc}")
+            finally:
+                self.ogb_enabled_service = None
+            try:
+                if self.oscquery_service:
+                    await self.oscquery_service.stop()
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"停止 OSCQuery 服务失败: {exc}")
+            finally:
+                self.oscquery_service = None
+            if self._osc_transport:
+                self._osc_transport.close()
+                self._osc_transport = None
+                self._osc_protocol = None
+            if osc_client is not None:
+                try:
+                    osc_client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._mark_bluetooth_online(False)
+
+    def _wire_bluetooth_strength(self, client, controller):
+        """把蓝牙强度回调接到控制器/UI（等价于 WebSocket 的 StrengthData 分支）
+
+        回调里不捕获 controller，而是每次都取 main_window.controller，
+        这样设备重连、控制器被重建之后回调依然指向有效实例。
+        """
+        if getattr(self, '_bluetooth_strength_wired', False):
+            return
+        self._bluetooth_strength_wired = True
+
+        async def on_strength(data):
+            active = self.main_window.controller
+            if active is None:
+                return
+            logger.debug(f"蓝牙强度更新 - A={data.a}, B={data.b}")
+            active.last_strength = data
+            active.data_updated_event.set()
+            active.app_status_online = True
+            self.main_window.app_status_online = True
+            self.update_connection_status(True)
+            self.main_window.controller_settings_tab.update_channel_strength_labels(data)
+            battery = getattr(client, 'battery_level', 0)
+            if battery:
+                self.bluetooth_panel.update_battery(battery)
+
+        client.set_strength_callback(on_strength)
+
+    def _mark_bluetooth_online(self, online: bool):
+        self.main_window.app_status_online = online
+        self.update_connection_status(online)
+
+    async def _bluetooth_event(self, event: asyncio.Event):
+        event.set()
+
+    def _create_bluetooth_client(self):
+        """由面板或蓝牙模式创建 pydglab 兼容的蓝牙客户端"""
+        settings = self.main_window.settings
+        return BluetoothDGClient(
+            limits_a=int(settings.get('bluetooth_limit_a', 200)),
+            limits_b=int(settings.get('bluetooth_limit_b', 200)),
+            freq_balance=int(settings.get('bluetooth_freq_balance', 100)),
+            strength_balance=int(settings.get('bluetooth_strength_balance', 100)),
+        )
+
+    async def _on_bluetooth_client_ready(self, client):
+        """面板连接成功后唤醒蓝牙模式的等待循环"""
+        event = getattr(self, '_bluetooth_connected_event', None)
+        if event is not None:
+            event.set()
+
+    async def _on_bluetooth_client_lost(self):
+        """面板断开后蓝牙模式会自动从 is_connected 感知，这里只同步 UI 状态"""
+        self._mark_bluetooth_online(False)
 
     def generate_qrcode(self, data: str):
         """生成二维码并转换为PySide6可显示的QPixmap"""
@@ -716,7 +953,9 @@ class NetworkConfigTab(QWidget):
                     # 通过字段类型来识别标签，而不是依赖文本内容
                     if field_item and field_item.widget():
                         field_widget = field_item.widget()
-                        if field_widget == self.ip_combobox:
+                        if field_widget == self.connection_mode_combo:
+                            label_widget.setText(str(_("network_tab.connection_mode")) + ":")
+                        elif field_widget == self.ip_combobox:
                             label_widget.setText(str(_("network_tab.interface")) + ":")
                         elif field_widget == self.port_spinbox:
                             label_widget.setText(str(_("network_tab.websocket_port")) + ":")
@@ -743,6 +982,12 @@ class NetworkConfigTab(QWidget):
         # 更新按钮文本
         self._update_start_button()
         self.refresh_osc_status()
+
+        # 更新连接方式下拉框文本
+        self.connection_mode_combo.setItemText(0, str(_("network_tab.mode_websocket")))
+        self.connection_mode_combo.setItemText(1, str(_("network_tab.mode_bluetooth")))
+        self.bluetooth_panel.update_ui_texts()
+        self._update_mode_visibility()
 
         # 更新语言标签
         self.language_label.setText(str(_("main.settings.language")) + ":")

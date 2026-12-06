@@ -23,7 +23,13 @@ a = Analysis(
         # 添加图标文件
         (os.path.join(project_root, 'docs', 'images', 'fish-cake.ico'), 'docs/images'),
     ],
-    hiddenimports=[],
+    hiddenimports=[
+        # bleak 的后端在运行时按平台动态导入，PyInstaller 无法静态发现
+        'bleak',
+        'bleak.backends.characteristic',
+        'bleak.backends.scanner',
+        'bleak.backends.client',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

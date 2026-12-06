@@ -193,7 +193,11 @@ class DynamicVRChatOSCClient:
 
     def close(self):
         if self._client is not None:
-            self._client.close()
+            # python-osc 的 SimpleUDPClient 没有 close()；
+            # 不同版本/替代实现可能提供，因此按能力调用，避免 stop() 抛 AttributeError。
+            closer = getattr(self._client, 'close', None)
+            if callable(closer):
+                closer()
             self._client = None
 
 

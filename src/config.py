@@ -32,7 +32,15 @@ DEFAULT_SETTINGS = {
     'osc_port': 9001,
     'remote_address': '',
     'update_channel': 'release',
-    'language': 'zh'  # 添加默认语言设置
+    'language': 'zh',  # 添加默认语言设置
+    # 连接方式：'websocket'（DG-Lab App 扫码）或 'bluetooth'（直连脉冲主机）
+    'connection_mode': 'websocket',
+    'bluetooth_address': '',
+    'bluetooth_name': '',
+    'bluetooth_limit_a': 200,
+    'bluetooth_limit_b': 200,
+    'bluetooth_freq_balance': 100,
+    'bluetooth_strength_balance': 100,
 }
 
 # Get active IP addresses (unchanged)
