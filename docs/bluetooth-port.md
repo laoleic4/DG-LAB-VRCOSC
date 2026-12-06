@@ -121,3 +121,5 @@ pytest tests/test_dglab_bluetooth_port.py -q           # 有 pytest 时
 - 需要 Windows 10 及以上（Windows 上 bleak 走 WinRT 后端），Linux 需 BlueZ ≥ 5.43
 - 只支持 V3 协议主机，V2 不支持（原 MofuNadenade 版本同样如此）
 - 蓝牙模式下不生成二维码，也不支持「异地模式」（远程地址相关的控件会隐藏）
+
+<!-- ci-probe: verify push triggers automated build -->
