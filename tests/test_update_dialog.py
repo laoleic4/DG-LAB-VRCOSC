@@ -10,6 +10,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from i18n import translate
+from services.github_updates import REPOSITORY
 from update_handler import UpdateDialog, UpdateHandler
 
 
@@ -20,7 +21,7 @@ def release_info(tag='v0.4.9'):
         'channel': 'release',
         'assets': [{
             'name': 'DG-LAB-VRCOSC.zip',
-            'browser_download_url': f'https://github.com/ccvrc/DG-LAB-VRCOSC/releases/download/{tag}/DG-LAB-VRCOSC.zip',
+            'browser_download_url': f'https://github.com/laoleic4/DG-LAB-VRCOSC/releases/download/{tag}/DG-LAB-VRCOSC.zip',
             'size': 200,
         }],
     }
@@ -110,7 +111,7 @@ class UpdateDialogTests(unittest.IsolatedAsyncioTestCase):
                     dialog.update_btn.click()
                 self.assertEqual(
                     self.open_url.call_args.args[0].toString(),
-                    f'https://github.com/ccvrc/DG-LAB-VRCOSC/releases/tag/{tag}',
+                    f'https://github.com/{REPOSITORY}/releases/tag/{tag}',
                 )
                 self.assertEqual(dialog.status_label.text(), translate('about_tab.source_update_manual'))
                 self.assertIsNone(dialog._download_task)

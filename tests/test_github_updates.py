@@ -257,7 +257,8 @@ class DownloadUrlTests(unittest.TestCase):
     def test_mirrors_other_repositories_and_unrelated_files_are_rejected(self):
         item = release()
         good = item["assets"][0]["browser_download_url"]
-        for url in (good.replace("github.com", "github.aqa.moe"), good.replace("ccvrc/", "other/"),
+        owner, repo = updates.REPOSITORY.split("/")
+        for url in (good.replace("github.com", "github.aqa.moe"), good.replace(f"{owner}/", "other/"),
                     good.replace("https:", "http:"), good + "?redirect=bad", good.replace("v0.4.9/", "v0.4.8/")):
             with self.subTest(url=url):
                 bad = copy.deepcopy(item)

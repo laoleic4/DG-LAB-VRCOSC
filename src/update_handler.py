@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from i18n import translate as _
-from services.github_updates import check_for_update, get_download_url
+from services.github_updates import REPOSITORY, check_for_update, get_download_url
 from services.update_installer import read_build_info, prepare_update, launch_installer, discard_update
 
 logger = logging.getLogger(__name__)
@@ -76,7 +76,7 @@ class UpdateDialog(QDialog):
         if not getattr(sys, 'frozen', False):
             self.status_label.setText(_('about_tab.source_update_manual'))
             tag = quote(self.release_info['tag_name'], safe='')
-            QDesktopServices.openUrl(QUrl(f'https://github.com/ccvrc/DG-LAB-VRCOSC/releases/tag/{tag}'))
+            QDesktopServices.openUrl(QUrl(f'https://github.com/{REPOSITORY}/releases/tag/{tag}'))
             return
         if self._stage is not None:
             self.install_update()

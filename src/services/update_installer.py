@@ -17,6 +17,8 @@ import zipfile
 import aiohttp
 import psutil
 
+from services.github_updates import REPOSITORY
+
 PACKAGE_FILES = {'DG-LAB-VRCOSC.exe', 'build-info.json', 'build-info.txt'}
 MAX_PACKAGE_SIZE = 512 * 1024 * 1024
 MAX_EXTRACTED_SIZE = 1024 * 1024 * 1024
@@ -49,7 +51,7 @@ def validate_download_url(url):
     parsed = urlsplit(url)
     if (parsed.scheme != 'https' or parsed.hostname != 'github.com'
             or parsed.username or parsed.password or parsed.port not in (None, 443)
-            or not parsed.path.startswith('/ccvrc/DG-LAB-VRCOSC/releases/download/')):
+            or not parsed.path.startswith(f'/{REPOSITORY}/releases/download/')):
         raise ValueError('Update packages must come from this project’s official GitHub Releases')
     return url
 

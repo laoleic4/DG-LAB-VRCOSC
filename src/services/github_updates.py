@@ -15,7 +15,7 @@ from packaging.version import Version
 
 
 logger = logging.getLogger(__name__)
-REPOSITORY = "ccvrc/DG-LAB-VRCOSC"
+REPOSITORY = "laoleic4/DG-LAB-VRCOSC"
 WORKFLOW = "build-python-app.yml"
 BUILD_BRANCH = "master"
 RELEASES_URL = f"https://api.github.com/repos/{REPOSITORY}/releases"

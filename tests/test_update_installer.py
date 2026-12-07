@@ -136,7 +136,7 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_download_checks_digest_and_size_before_staging(self):
         body = package_bytes()
-        asset = {'browser_download_url': 'https://github.com/ccvrc/DG-LAB-VRCOSC/releases/download/v0.4.9/DG-LAB-VRCOSC.zip',
+        asset = {'browser_download_url': 'https://github.com/laoleic4/DG-LAB-VRCOSC/releases/download/v0.4.9/DG-LAB-VRCOSC.zip',
                  'size': len(body), 'digest': 'sha256:' + hashlib.sha256(body).hexdigest()}
         progress = []
         with patch.object(installer.aiohttp, 'ClientSession', self.session(body)):
@@ -161,7 +161,7 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
             stage.mkdir()
             (stage / 'DG-LAB-VRCOSC.exe').write_bytes(b'MZ')
 
-        asset = {'browser_download_url': 'https://github.com/ccvrc/DG-LAB-VRCOSC/releases/download/v0.4.9/DG-LAB-VRCOSC.zip', 'size': len(body)}
+        asset = {'browser_download_url': 'https://github.com/laoleic4/DG-LAB-VRCOSC/releases/download/v0.4.9/DG-LAB-VRCOSC.zip', 'size': len(body)}
         with patch.object(installer.aiohttp, 'ClientSession', self.session(body)), patch.object(installer, 'unpack_update', unpack):
             task = asyncio.create_task(installer.prepare_update(asset))
             while not entered.is_set():
