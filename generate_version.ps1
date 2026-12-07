@@ -27,7 +27,7 @@ if ([string]::IsNullOrWhiteSpace($branch)) {
 } else {
     $branch = $branch.Trim()
 }
-$repository = 'ccvrc/DG-LAB-VRCOSC'
+$repository = 'laoleic4/DG-LAB-VRCOSC'
 $runId = 0L
 $runNumber = 0L
 $runAttempt = 0L
