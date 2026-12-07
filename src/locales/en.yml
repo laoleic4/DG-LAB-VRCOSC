@@ -90,6 +90,30 @@ controller_tab:
   enable_interaction: "Enable Interaction Control"
   interaction_control: "Channel Interaction"
   enable_game_integration: "Enable Game Integration"
+  import_pulse: "Import .pulse waveform"
+  imported_waveforms: "Imported waveforms"
+  import_pulse_dialog: "Select .pulse waveform file"
+  pulse_file_filter: "DG-LAB waveform file"
+  import_ok: "Waveform {name} imported ({steps} steps)"
+  import_failed: "Import failed"
+  export_share_code: "Generate share code"
+  import_share_code: "Import from share code"
+  share_code_copied: "Share code for waveform {name} copied to clipboard ({length} chars)"
+  share_code_prompt: "Paste waveform share code:"
+  share_code_failed: "Invalid share code"
+  record_start: "Start recording"
+  record_stop: "Stop recording"
+  record_save: "Save recording..."
+  playback_load: "Load playback..."
+  playback_start: "Start playback"
+  playback_stop: "Stop playback"
+  recording_group: "Waveform recording"
+  playback_group: "Waveform playback"
+  need_controller: "Please connect a device first"
+  no_recording: "No recording data to save"
+  load_failed: "Failed to load playback session"
+  osc_debug_overlay: "OSC debug overlay"
+  pulse_preview_empty: "No waveform data"
 
 osc_tab:
   title: "OSC Parameters"
@@ -192,3 +216,8 @@ about_tab:
   update_now: "Update Now"
   cancel: "Cancel"
   feedback: "Feedback"
+
+# 波形预览控件
+gui:
+  pulse_preview:
+    empty: "No waveform data"

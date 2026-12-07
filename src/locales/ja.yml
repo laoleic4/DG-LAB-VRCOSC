@@ -90,6 +90,30 @@ controller_tab:
   enable_interaction: "インタラクション制御を有効化"
   interaction_control: "チャンネルインタラクション"
   enable_game_integration: "ゲーム連携を有効化"
+  import_pulse: ".pulse波形をインポート"
+  imported_waveforms: "インポート済み波形"
+  import_pulse_dialog: ".pulse波形ファイルを選択"
+  pulse_file_filter: "DG-LAB波形ファイル"
+  import_ok: "波形 {name} をインポートしました（{steps} ステップ）"
+  import_failed: "インポート失敗"
+  export_share_code: "共有コードを生成"
+  import_share_code: "共有コードからインポート"
+  share_code_copied: "波形 {name} の共有コードをクリップボードにコピーしました（{length} 文字）"
+  share_code_prompt: "波形共有コードを貼り付け："
+  share_code_failed: "共有コードが無効です"
+  record_start: "録音開始"
+  record_stop: "録音停止"
+  record_save: "録音を保存..."
+  playback_load: "再生を読み込み..."
+  playback_start: "再生開始"
+  playback_stop: "再生停止"
+  recording_group: "波形録音"
+  playback_group: "波形再生"
+  need_controller: "先にデバイスを接続してください"
+  no_recording: "保存できる録音データがありません"
+  load_failed: "再生セッションの読み込みに失敗しました"
+  osc_debug_overlay: "OSCデバッグオーバーレイ"
+  pulse_preview_empty: "波形データなし"
 
 osc_tab:
   title: "OSCパラメータ"
@@ -192,3 +216,8 @@ about_tab:
   update_now: "今すぐ更新"
   cancel: "キャンセル" 
   feedback: "フィードバック"
+
+# 波形预览控件
+gui:
+  pulse_preview:
+    empty: "波形データなし"

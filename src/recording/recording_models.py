@@ -1,0 +1,109 @@
+"""
+录制数据模型
+
+从上游 MofuNadenade 版移植。定义录制原始波形功能所需的所有数据结构。
+Channel 使用 pydglab_ws.Channel（与上游 models.Channel 同为 IntEnum A=1/B=2）；
+PlaybackMode / FramesEventType 上游定义在 models.py，目标项目没有，随本模块携带。
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Dict, List, Optional, Protocol
+
+from pydglab_ws import Channel
+
+# 与 PULSE_DATA 值同构：((频率x4), (强度x4))
+PulseOperation = tuple  # ((int,int,int,int), (int,int,int,int))
+
+
+class PlaybackMode(Enum):
+    """
+    播放模式枚举
+
+    :ivar ONCE: 播放一次后停止
+    :ivar LOOP: 循环播放
+    """
+    ONCE = "once"
+    LOOP = "loop"
+
+
+class FramesEventType(Enum):
+    """帧事件类型"""
+    COMPLETED = "completed"  # 单次播放完成
+    LOOPED = "looped"        # 循环播放重新开始
+
+
+class PlaybackState(Enum):
+    """回放状态"""
+    IDLE = "idle"           # 空闲状态
+    PLAYING = "playing"     # 回放中
+    PAUSED = "paused"       # 已暂停
+
+
+class RecordingState(Enum):
+    """录制状态"""
+    IDLE = "idle"           # 空闲状态
+    RECORDING = "recording" # 录制中
+    PAUSED = "paused"       # 已暂停
+
+
+@dataclass
+class ChannelSnapshot:
+    """单个通道在某个时间片的数据"""
+    pulse_operation: tuple    # ((频率x4), (强度x4))
+    current_strength: int     # 当前实时强度 [0-200]
+
+
+@dataclass
+class RecordingSnapshot:
+    """单个100ms时间片的完整数据快照"""
+    channels: Dict[Channel, ChannelSnapshot]  # 通道数据字典
+
+
+@dataclass
+class RecordingMetadata:
+    """录制元数据"""
+    session_id: str
+    start_time: datetime
+    end_time: Optional[datetime] = None
+
+
+@dataclass
+class RecordingSession:
+    """录制会话"""
+    metadata: RecordingMetadata
+    snapshots: List[RecordingSnapshot]  # 按时间顺序的所有快照数据
+
+    def get_duration_ms(self) -> int:
+        """计算录制持续时间（毫秒），只基于快照数量（每快照100ms）"""
+        return len(self.snapshots) * 100
+
+    def get_total_snapshots(self) -> int:
+        """获取快照总数"""
+        return len(self.snapshots)
+
+
+class ProgressChangedCallback(Protocol):
+    """进度回调协议"""
+    def __call__(self, current: int, total: int, percentage: float) -> None: ...
+
+
+class StateChangedCallback(Protocol):
+    """状态变化回调协议"""
+    def __call__(self, old_state: PlaybackState, new_state: PlaybackState) -> None: ...
+
+
+class ErrorCallback(Protocol):
+    """错误回调协议"""
+    def __call__(self, error_type: str, message: str) -> None: ...
+
+
+class FramesEventNotificationCallback(Protocol):
+    """帧事件通知回调协议（用于内部处理器事件转发）"""
+    def __call__(self, event_type: FramesEventType) -> None: ...
+
+
+class PlaybackModeNotificationCallback(Protocol):
+    """播放模式变更通知回调协议（用于内部处理器事件转发）"""
+    def __call__(self, old_mode: PlaybackMode, new_mode: PlaybackMode) -> None: ...

@@ -8,7 +8,8 @@ import uuid
 from enum import Enum
 
 from pydglab_ws import StrengthData, FeedbackButton, Channel, StrengthOperationType, RetCode, DGLabWSServer
-from pulse_data import PULSE_DATA, PULSE_NAME
+from pulse_data import PULSE_DATA, PULSE_NAME, is_imported_pulse
+from pulse_file.importer import split_for_send
 
 import logging
 
@@ -166,7 +167,11 @@ class DGLabController:
                             await self.client.clear_pulses(Channel.A)
                             
                             try:
-                                if PULSE_NAME[self.pulse_mode_a] == '压缩' or PULSE_NAME[self.pulse_mode_a] == '节奏步伐':
+                                if is_imported_pulse(self.pulse_mode_a):
+                                    for chunk in split_for_send(specific_pulse_data_a):
+                                        await self.client.add_pulses(Channel.A, *chunk)
+                                        await asyncio.sleep(0.05)
+                                elif PULSE_NAME[self.pulse_mode_a] == '压缩' or PULSE_NAME[self.pulse_mode_a] == '节奏步伐':
                                     await self.client.add_pulses(Channel.A, *(specific_pulse_data_a * 3))
                                 else:
                                     await self.client.add_pulses(Channel.A, *(specific_pulse_data_a * 5))
@@ -192,7 +197,11 @@ class DGLabController:
                             await self.client.clear_pulses(Channel.B)
                             
                             try:
-                                if PULSE_NAME[self.pulse_mode_b] == '压缩' or PULSE_NAME[self.pulse_mode_b] == '节奏步伐':
+                                if is_imported_pulse(self.pulse_mode_b):
+                                    for chunk in split_for_send(specific_pulse_data_b):
+                                        await self.client.add_pulses(Channel.B, *chunk)
+                                        await asyncio.sleep(0.05)
+                                elif PULSE_NAME[self.pulse_mode_b] == '压缩' or PULSE_NAME[self.pulse_mode_b] == '节奏步伐':
                                     await self.client.add_pulses(Channel.B, *(specific_pulse_data_b * 3))
                                 else:
                                     await self.client.add_pulses(Channel.B, *(specific_pulse_data_b * 5))
@@ -437,7 +446,12 @@ class DGLabController:
                 
                 specific_pulse_data = PULSE_DATA[PULSE_NAME[pulse_index]]
                 
-                if PULSE_NAME[pulse_index] == '压缩' or PULSE_NAME[pulse_index] == '节奏步伐':
+                if is_imported_pulse(pulse_index):
+                    # 导入波形：按单次发送上限分块下发，不做重复（波形自身长度即真实时长）
+                    for chunk in split_for_send(specific_pulse_data):
+                        await self.client.add_pulses(channel, *chunk)
+                        await asyncio.sleep(0.05)  # 块间隔，避免 App 端处理过载
+                elif PULSE_NAME[pulse_index] == '压缩' or PULSE_NAME[pulse_index] == '节奏步伐':
                     await self.client.add_pulses(channel, *(specific_pulse_data * 3))
                 else:
                     await self.client.add_pulses(channel, *(specific_pulse_data * 5))

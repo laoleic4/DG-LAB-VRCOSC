@@ -1,0 +1,162 @@
+"""
+OSC通用模块
+
+从上游 MofuNadenade 版移植。包含OSC系统的通用类型、验证器。
+"""
+
+from typing import Callable, List, Optional, Type
+
+from .osc_types import (
+    OSCActionCallback, OSCPrimitive, OSCValue,
+)
+
+
+class OSCAction:
+    """OSC动作"""
+
+    def __init__(self, action_id: int, name: str, callback: OSCActionCallback, types: List[Type[OSCValue]]) -> None:
+        # 验证输入
+        name_valid, name_error = OSCAddressValidator.validate_action_name(name)
+        if not name_valid:
+            raise ValueError(f"无效的动作名称: {name_error}")
+
+        self.id: int = action_id
+        self.name: str = name.strip()
+        self.callback: OSCActionCallback = callback
+        self.types: List[Type[OSCValue]] = types
+
+    async def handle(self, *args: OSCValue) -> bool:
+        # 上游语义：每个传入的 OSCValue 对象，其 value_type() 必须在声明的类型集合里
+        types = [t.value_type() for t in self.types]
+        for arg in args:
+            if arg.value_type() not in types:
+                return False
+        await self.callback(*args)
+        return True
+
+    def __str__(self) -> str:
+        return f"OSCAction(id={self.id}, name='{self.name}')"
+
+    def __repr__(self) -> str:
+        return self.__str__()
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, OSCAction):
+            return False
+        return self.id == other.id
+
+    def __hash__(self) -> int:
+        return self.id
+
+
+class OSCAddress:
+    """OSC地址"""
+
+    def __init__(self, address_id: int, name: str, code: str) -> None:
+        # 验证输入
+        name_valid, name_error = OSCAddressValidator.validate_address_name(name)
+        if not name_valid:
+            raise ValueError(f"无效的地址名称: {name_error}")
+
+        code_valid, code_error = OSCAddressValidator.validate_osc_code(code)
+        if not code_valid:
+            raise ValueError(f"无效的OSC代码: {code_error}")
+
+        self.id: int = address_id
+        self.name: str = name.strip()
+        self.code: str = code.strip()
+
+    def __str__(self) -> str:
+        return f"OSCAddress(id={self.id}, name='{self.name}', code='{self.code}')"
+
+    def __repr__(self) -> str:
+        return self.__str__()
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, OSCAddress):
+            return False
+        return self.id == other.id
+
+    def __hash__(self) -> int:
+        return self.id
+
+
+class OSCBinding:
+    """OSC绑定"""
+
+    def __init__(self, binding_id: int, address: OSCAddress, action: OSCAction) -> None:
+        self.id: int = binding_id
+        self.address: OSCAddress = address
+        self.action: OSCAction = action
+
+    def __str__(self) -> str:
+        return f"OSCBinding(id={self.id}, address='{self.address.name}', action='{self.action.name}')"
+
+    def __repr__(self) -> str:
+        return self.__str__()
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, OSCBinding):
+            return False
+        return self.id == other.id
+
+    def __hash__(self) -> int:
+        return self.id
+
+
+class OSCAddressValidator:
+    """OSC地址验证器"""
+
+    @staticmethod
+    def validate_address_name(name: str) -> tuple[bool, str]:
+        """验证地址名称"""
+        if not name or not name.strip():
+            return False, "地址名称不能为空"
+
+        if len(name) > 50:
+            return False, "地址名称过长（最多50字符）"
+
+        # 检查保留字符
+        reserved_keywords = ["[手动输入...]", "---", "[自定义]"]
+        if any(keyword in name for keyword in reserved_keywords):
+            return False, "地址名称不能包含保留关键字"
+
+        return True, ""
+
+    @staticmethod
+    def validate_osc_code(code: str) -> tuple[bool, str]:
+        """验证OSC代码"""
+        if not code or not code.strip():
+            return False, "OSC代码不能为空"
+
+        # 只支持完整OSC路径（必须以 / 开头）
+        if not code.startswith('/'):
+            return False, "OSC代码必须是完整的OSC路径，应以 '/' 开头"
+
+        # 检查特殊字符
+        invalid_chars = [' ', '#', '*', ',', '?', '[', ']', '{', '}']
+        for char in invalid_chars:
+            if char in code:
+                return False, f"OSC代码不能包含字符: {char}"
+
+        # 检查长度
+        if len(code) > 200:
+            return False, "OSC代码过长（最多200字符）"
+
+        return True, ""
+
+    @staticmethod
+    def validate_action_name(name: str) -> tuple[bool, str]:
+        """验证动作名称"""
+        if not name or not name.strip():
+            return False, "动作名称不能为空"
+
+        if len(name) > 50:
+            return False, "动作名称过长（最多50字符）"
+
+        return True, ""
+
+
+AddressCallback = Callable[[OSCAddress], None]
+ActionCallback = Callable[[OSCAction], None]
+BindingCallback = Callable[[OSCAddress, Optional[OSCAction]], None]

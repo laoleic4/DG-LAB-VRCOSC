@@ -1,3 +1,6 @@
+# 内置波形数量；导入波形从该索引开始追加（运行时通过 register_imported_pulse 加入）
+BUILTIN_PULSE_COUNT = 16
+
 PULSE_NAME = [
     '呼吸',
     '潮汐',
@@ -140,3 +143,30 @@ PULSE_DATA = {
         ((0, 0, 0, 0), (0, 0, 0, 0))
     ]
 }
+
+
+def register_imported_pulse(name, operations):
+    """注册一条导入波形：追加到 PULSE_NAME/PULSE_DATA 末尾，返回其索引。
+
+    索引 >= BUILTIN_PULSE_COUNT 即导入波形；发送侧按 chunk 分块发送，
+    不做 *3/*5 重复（导入波形自身长度即真实时长）。
+    """
+    if name in PULSE_DATA:
+        raise ValueError(f"波形名已存在: {name}")
+    PULSE_NAME.append(name)
+    PULSE_DATA[name] = list(operations)
+    return len(PULSE_NAME) - 1
+
+
+def unregister_imported_pulse(index):
+    """按索引移除一条导入波形；索引必须 >= BUILTIN_PULSE_COUNT"""
+    if index < BUILTIN_PULSE_COUNT or index >= len(PULSE_NAME):
+        raise IndexError(f"非法导入波形索引: {index}")
+    name = PULSE_NAME.pop(index)
+    PULSE_DATA.pop(name)
+    return name
+
+
+def is_imported_pulse(index):
+    """判断波形索引是否为导入波形"""
+    return index >= BUILTIN_PULSE_COUNT

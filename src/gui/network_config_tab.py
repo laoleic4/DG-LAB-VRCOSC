@@ -14,6 +14,7 @@ from dglab_controller import DGLabController
 from qasync import asyncio
 from pythonosc import osc_server, dispatcher, udp_client
 from i18n import translate as _, language_signals, LANGUAGES, get_current_language, set_language
+from osc_debug import OSCDebugDisplayManager
 from services.ogb_enabled_service import OGBEnabledService
 from dglab_bluetooth import BluetoothDGClient
 from gui.bluetooth_panel import BluetoothPanel
@@ -133,6 +134,7 @@ class NetworkConfigTab(QWidget):
 
         # 创建 dispatcher 和地址处理器字典
         self.dispatcher = dispatcher.Dispatcher()
+        self.osc_debug_manager = OSCDebugDisplayManager()
         self.osc_address_handlers = {}  # 自定义 OSC 地址的处理器
         self.panel_control_handlers = {}  # 面板控制 OSC 地址的处理器
         self.sps_control_handlers = {}  # SPS/OGB OSC 地址的处理器
@@ -904,6 +906,7 @@ class NetworkConfigTab(QWidget):
     def handle_osc_message_task_pad(self, address, *args, controller):
         """将OSC命令传递给控制器队列处理机制"""
         logger.info(f"收到OSC消息 (面板控制): {address} {args}")
+        self._feed_osc_debug(address, args)
         asyncio.create_task(controller.handle_osc_message_pad(address, *args))
 
     def handle_osc_message_task_pb_with_channels(self, address, *args, controller, channels, mapping_ranges=None):
@@ -921,12 +924,28 @@ class NetworkConfigTab(QWidget):
             channel_list = channels
         
         logger.info(f"收到OSC消息 (参数绑定): {address} {args} 通道: {channel_list}")
+        self._feed_osc_debug(address, args)
         asyncio.create_task(controller.handle_osc_message_pb(address, *args, channels=channel_list, mapping_ranges=mapping_ranges))
 
     def handle_osc_message_task_sps(self, address, *args, controller):
         """将 OGB/SPS OSC 参数传递给控制器聚合处理。"""
         logger.debug(f"收到OSC消息 (SPS): {address} {args}")
+        self._feed_osc_debug(address, args)
         asyncio.create_task(controller.handle_osc_message_sps(address, *args))
+
+    def _feed_osc_debug(self, address, args):
+        """把收到的OSC消息喂给调试浮层（若启用）"""
+        mgr = getattr(self, 'osc_debug_manager', None)
+        if mgr is not None:
+            try:
+                mgr.add_or_update_debug_item(address, list(args))
+            except Exception as e:
+                logger.debug(f"OSC调试浮层更新失败: {e}")
+
+    def toggle_osc_debug_overlay(self, enabled: bool):
+        """开关OSC调试浮层"""
+        self.osc_debug_manager.set_enabled(enabled)
+        logger.info(f"OSC调试浮层: {'开启' if enabled else '关闭'}")
 
     def handle_avatar_change_task(self, address, *args, controller):
         """Avatar 切换后延迟重新读取 OSCQuery 参数树。"""

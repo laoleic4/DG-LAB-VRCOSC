@@ -90,6 +90,30 @@ controller_tab:
   enable_interaction: "启用交互方式控制"
   interaction_control: "通道交互控制"
   enable_game_integration: "启用游戏联动控制"
+  import_pulse: "导入 .pulse 波形"
+  imported_waveforms: "导入波形"
+  import_pulse_dialog: "选择 .pulse 波形文件"
+  pulse_file_filter: "DG-LAB 波形文件"
+  import_ok: "波形 {name} 导入成功（{steps} 步）"
+  import_failed: "导入失败"
+  export_share_code: "生成分享码"
+  import_share_code: "从分享码导入"
+  share_code_copied: "波形 {name} 的分享码已复制到剪贴板（{length} 字符）"
+  share_code_prompt: "粘贴波形分享码："
+  share_code_failed: "分享码无效"
+  record_start: "开始录制"
+  record_stop: "停止录制"
+  record_save: "保存录制..."
+  playback_load: "加载回放..."
+  playback_start: "开始回放"
+  playback_stop: "停止回放"
+  recording_group: "波形录制"
+  playback_group: "波形回放"
+  need_controller: "请先连接设备"
+  no_recording: "没有可保存的录制数据"
+  load_failed: "回放会话加载失败"
+  osc_debug_overlay: "OSC 调试浮层"
+  pulse_preview_empty: "无波形数据"
 
 osc_tab:
   title: "OSC参数配置"
@@ -192,3 +216,8 @@ about_tab:
   update_now: "立即更新"
   cancel: "取消"
   feedback: "问题反馈"
+
+# 波形预览控件
+gui:
+  pulse_preview:
+    empty: "无波形数据"
