@@ -606,7 +606,9 @@ class NetworkConfigTab(QWidget):
         self.ogb_enabled_service.start()
         logger.info("OGB_ENABLED 兼容心跳已启动")
 
-        # After controller initialization, bind settings
+        # After controller initialization, bind settings and signals
+        if hasattr(self.main_window, 'bind_controller_signals'):
+            self.main_window.bind_controller_signals(controller)
         self.main_window.controller_settings_tab.bind_controller_settings()
         self.main_window.sps_config_tab.apply_bindings_to_controller()
         # 确保UI状态与控制器状态同步

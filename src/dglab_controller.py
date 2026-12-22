@@ -5,6 +5,7 @@ import asyncio
 import math
 import time
 
+from PySide6.QtCore import QObject, Signal
 from pydglab_ws import StrengthData, FeedbackButton, Channel, StrengthOperationType, RetCode, DGLabWSServer
 from pulse_data import PULSE_DATA, PULSE_NAME, is_imported_pulse
 from pulse_file.importer import split_for_send
@@ -24,6 +25,17 @@ OSC_FEEDBACK_PREFIX = "/avatar/parameters/DGLAB"
 LOW_BATTERY_THRESHOLD = 20
 
 
+class ControllerSignals(QObject):
+    """控制器状态变更信号，用于将后端状态安全投递到 UI 层（解耦 GUI 控件）"""
+
+    fire_step_changed = Signal(int)
+    pulse_mode_changed = Signal(object, int)        # (Channel, pulse_index)
+    chatbox_status_changed = Signal(bool)
+    interaction_mode_changed = Signal(object, bool)  # (Channel, enabled)
+    selected_channel_changed = Signal(str)          # "A" 或 "B"
+    emergency_changed = Signal(bool, str)           # (active, reason)
+
+
 class DGLabController:
     def __init__(self, client, osc_client, ui_callback=None):
         """
@@ -35,7 +47,8 @@ class DGLabController:
         """
         self.client = client
         self.osc_client = osc_client
-        self.main_window = ui_callback
+        self.main_window = ui_callback  # 保留参数兼容旧调用方，控制器不再直接操作 UI 控件
+        self.signals = ControllerSignals()
         self.last_strength = None  # 记录上次的强度值, 从 app更新, 包含 a b a_limit b_limit
         self.app_status_online = False  # App 端在线情况
         # 功能控制参数
@@ -114,6 +127,7 @@ class DGLabController:
     async def close(self):
         """Release this session's background work without sending device commands."""
         self.app_status_online = False
+        self.signals.blockSignals(True)
         tasks = [
             task for task in (
                 self.send_status_task, self.send_pulse_task, self.command_processing_task,
@@ -238,11 +252,7 @@ class DGLabController:
             elif address == "/avatar/parameters/SoundPad/Volume":
                 self.fire_mode_strength_step = int(value * 100)
                 logger.info(f"更新一键开火强度为 {self.fire_mode_strength_step}")
-                # 更新UI界面
-                if self.main_window and hasattr(self.main_window, 'controller_settings_tab'):
-                    self.main_window.controller_settings_tab.strength_step_spinbox.blockSignals(True)
-                    self.main_window.controller_settings_tab.strength_step_spinbox.setValue(self.fire_mode_strength_step)
-                    self.main_window.controller_settings_tab.strength_step_spinbox.blockSignals(False)
+                self.signals.fire_step_changed.emit(self.fire_mode_strength_step)
             elif address == "/avatar/parameters/SoundPad/PanelControl":
                 await self.set_panel_control(value)
             
@@ -406,35 +416,16 @@ class DGLabController:
         if value is not None and not value:  # 仅处理按下事件，忽略释放事件，但允许None值(来自UI)
             return
         
-        # 更新GUI和内部状态
+        # 更新内部状态并通过信号通知 UI
         if channel == Channel.A:
             old_mode = self.pulse_mode_a
             self.pulse_mode_a = pulse_index
-            
-            # 使用 blockSignals 阻止UI更新引起的循环调用
-            if self.main_window:
-                self.main_window.controller_settings_tab.pulse_mode_a_combobox.blockSignals(True)
-                try:
-                    self.main_window.controller_settings_tab.pulse_mode_a_combobox.setCurrentIndex(pulse_index)
-                finally:
-                    self.main_window.controller_settings_tab.pulse_mode_a_combobox.blockSignals(False)
-            
-            # 更新通道状态
             self.channel_states[Channel.A]["pulse_mode"] = pulse_index
         else:
             old_mode = self.pulse_mode_b
             self.pulse_mode_b = pulse_index
-            
-            # 使用 blockSignals 阻止UI更新引起的循环调用
-            if self.main_window:
-                self.main_window.controller_settings_tab.pulse_mode_b_combobox.blockSignals(True)
-                try:
-                    self.main_window.controller_settings_tab.pulse_mode_b_combobox.setCurrentIndex(pulse_index)
-                finally:
-                    self.main_window.controller_settings_tab.pulse_mode_b_combobox.blockSignals(False)
-            
-            # 更新通道状态
             self.channel_states[Channel.B]["pulse_mode"] = pulse_index
+        self.signals.pulse_mode_changed.emit(channel, pulse_index)
         
         # 如果模式未变，不进行波形更新
         if value is not None and old_mode == pulse_index:  # 仅对外部触发的检查模式变化
@@ -483,10 +474,7 @@ class DGLabController:
         if not self.enable_chatbox_status:
             self.send_message_to_vrchat_chatbox("")
         self.chatbox_toggle_timer = None
-        # 更新UI
-        self.main_window.controller_settings_tab.enable_chatbox_status_checkbox.blockSignals(True)  # 防止触发 valueChanged 事件
-        self.main_window.controller_settings_tab.enable_chatbox_status_checkbox.setChecked(self.enable_chatbox_status)
-        self.main_window.controller_settings_tab.enable_chatbox_status_checkbox.blockSignals(False)
+        self.signals.chatbox_status_changed.emit(bool(self.enable_chatbox_status))
 
     async def toggle_chatbox(self, value):
         """
@@ -508,27 +496,20 @@ class DGLabController:
         if channel == Channel.A:
             self.enable_interaction_mode_a = not self.enable_interaction_mode_a
             self.invalidate_sps_target(Channel.A)
+            self.channel_states[Channel.A]["mode"] = "interaction" if self.enable_interaction_mode_a else "panel"
             mode_name = "可交互模式" if self.enable_interaction_mode_a else "面板设置模式"
             logger.info("通道 A 切换为" + mode_name)
-            # 更新UI
-            if self.main_window:
-                self.main_window.controller_settings_tab.enable_interaction_commands_a_checkbox.blockSignals(True)
-                self.main_window.controller_settings_tab.enable_interaction_commands_a_checkbox.setChecked(self.enable_interaction_mode_a)
-                self.main_window.controller_settings_tab.enable_interaction_commands_a_checkbox.blockSignals(False)
+            self.signals.interaction_mode_changed.emit(Channel.A, self.enable_interaction_mode_a)
         elif channel == Channel.B:
             self.enable_interaction_mode_b = not self.enable_interaction_mode_b
             self.invalidate_sps_target(Channel.B)
+            self.channel_states[Channel.B]["mode"] = "interaction" if self.enable_interaction_mode_b else "panel"
             mode_name = "可交互模式" if self.enable_interaction_mode_b else "面板设置模式"
             logger.info("通道 B 切换为" + mode_name)
-            # 更新UI
-            if self.main_window:
-                self.main_window.controller_settings_tab.enable_interaction_commands_b_checkbox.blockSignals(True)
-                self.main_window.controller_settings_tab.enable_interaction_commands_b_checkbox.setChecked(self.enable_interaction_mode_b)
-                self.main_window.controller_settings_tab.enable_interaction_commands_b_checkbox.blockSignals(False)
-                
+            self.signals.interaction_mode_changed.emit(Channel.B, self.enable_interaction_mode_b)
+
         # 更新总体交互命令启用状态
-        if self.main_window:
-            self.enable_interaction_commands = self.enable_interaction_mode_a or self.enable_interaction_mode_b
+        self.enable_interaction_commands = self.enable_interaction_mode_a or self.enable_interaction_mode_b
 
     async def set_mode(self, value, channel):
         """切换通道面板控制/交互模式：按住 1 秒触发，提前松开则取消
@@ -586,10 +567,7 @@ class DGLabController:
         if value > 0.0:
             self.fire_mode_strength_step = math.ceil(self.map_value(value, 0, 100))  # 向上取整
             logger.info(f"current strength step: {self.fire_mode_strength_step}")
-            # 更新 UI 组件 (QSpinBox) 以反映新的值
-            self.main_window.controller_settings_tab.strength_step_spinbox.blockSignals(True)  # 防止触发 valueChanged 事件
-            self.main_window.controller_settings_tab.strength_step_spinbox.setValue(self.fire_mode_strength_step)
-            self.main_window.controller_settings_tab.strength_step_spinbox.blockSignals(False)
+            self.signals.fire_step_changed.emit(self.fire_mode_strength_step)
 
     async def set_channel(self, value):
         """
@@ -599,9 +577,8 @@ class DGLabController:
         if value >= 0:
             self.current_select_channel = Channel.A if value <= 1 else Channel.B
             logger.info(f"set activate channel to: {self.current_select_channel}")
-            if self.main_window.controller_settings_tab:
-                channel_name = "A" if self.current_select_channel == Channel.A else "B"
-                self.main_window.controller_settings_tab.update_current_channel_display(channel_name)
+            channel_name = "A" if self.current_select_channel == Channel.A else "B"
+            self.signals.selected_channel_changed.emit(channel_name)
 
     def map_value(self, value, min_value, max_value):
         """
@@ -746,12 +723,7 @@ class DGLabController:
         self.emergency_active = True
         self.fire_mode_active = False
         logger.warning(f"触发急停（来源: {reason}），A/B 通道强度归零并清空波形")
-        # 同步主窗口的锁定状态（游戏内 OSC 触发时主窗口尚不知情）
-        if self.main_window is not None and hasattr(self.main_window, 'on_controller_emergency'):
-            try:
-                self.main_window.on_controller_emergency()
-            except Exception as e:
-                logger.error(f"急停界面同步失败: {e}")
+        self.signals.emergency_changed.emit(True, str(reason))
 
         # 丢弃尚未执行的命令，避免急停后又被旧命令拉高
         while True:
@@ -793,6 +765,7 @@ class DGLabController:
         self.pulse_last_update_time = {}
         self.invalidate_sps_target()
         self.sync_osc_feedback()
+        self.signals.emergency_changed.emit(False, "release")
         logger.warning("已解除急停，强度保持为 0")
 
     async def process_commands(self):

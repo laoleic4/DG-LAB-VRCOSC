@@ -26,6 +26,7 @@ class ControllerSettingsTab(QWidget):
         self.main_window = main_window
 
         self.dg_controller = None
+        self._signal_connections = []
 
         self.layout = QFormLayout(self)
         self.setLayout(self.layout)
@@ -607,10 +608,67 @@ class ControllerSettingsTab(QWidget):
             except Exception as e:
                 logger.error(f"恢复导入波形失败: {e}")
 
+    @staticmethod
+    def _set_widget_silently(widget, setter, *args):
+        """静默更新控件值，确保 blockSignals 总是成对恢复"""
+        widget.blockSignals(True)
+        try:
+            setter(*args)
+        finally:
+            widget.blockSignals(False)
+
+    def _disconnect_controller_signals(self):
+        for signal, slot in self._signal_connections:
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._signal_connections.clear()
+
+    def _connect_controller_signals(self, controller):
+        self._disconnect_controller_signals()
+        signals = getattr(controller, 'signals', None)
+        if signals is None:
+            return
+        pairs = (
+            (signals.fire_step_changed, self._on_controller_fire_step_changed),
+            (signals.pulse_mode_changed, self._on_controller_pulse_mode_changed),
+            (signals.chatbox_status_changed, self._on_controller_chatbox_status_changed),
+            (signals.interaction_mode_changed, self._on_controller_interaction_mode_changed),
+            (signals.selected_channel_changed, self.update_current_channel_display),
+        )
+        for signal, slot in pairs:
+            signal.connect(slot)
+            self._signal_connections.append((signal, slot))
+
+    def _on_controller_fire_step_changed(self, value):
+        self._set_widget_silently(self.strength_step_spinbox, self.strength_step_spinbox.setValue, value)
+
+    def _on_controller_pulse_mode_changed(self, channel, pulse_index):
+        combobox = self.pulse_mode_a_combobox if channel == Channel.A else self.pulse_mode_b_combobox
+        if 0 <= pulse_index < combobox.count():
+            self._set_widget_silently(combobox, combobox.setCurrentIndex, pulse_index)
+            if channel == Channel.A:
+                self._update_pulse_preview()
+
+    def _on_controller_chatbox_status_changed(self, enabled):
+        self._set_widget_silently(
+            self.enable_chatbox_status_checkbox, self.enable_chatbox_status_checkbox.setChecked, bool(enabled)
+        )
+
+    def _on_controller_interaction_mode_changed(self, channel, enabled):
+        checkbox = (
+            self.enable_interaction_commands_a_checkbox
+            if channel == Channel.A
+            else self.enable_interaction_commands_b_checkbox
+        )
+        self._set_widget_silently(checkbox, checkbox.setChecked, bool(enabled))
+
     def bind_controller_settings(self):
-        """将GUI设置与DGLabController变量绑定"""
+        """将GUI设置与DGLabController变量绑定，并订阅控制器状态变更信号"""
         if self.main_window.controller:
             self.dg_controller = self.main_window.controller
+            self._connect_controller_signals(self.dg_controller)
             self.dg_controller.fire_mode_strength_step = self.strength_step_spinbox.value()
             self.dg_controller.adjust_strength_step = self.adjust_strength_step_spinbox.value()
             self.dg_controller.pulse_mode_a = self.pulse_mode_a_combobox.currentIndex()

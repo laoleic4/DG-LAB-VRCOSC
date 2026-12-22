@@ -65,6 +65,11 @@ class ControllerEmergencyAndModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(cmd.timestamp, 0)
 
     async def test_emergency_stop_blocks_commands_and_release_restores(self):
+        emergency_events = []
+        self.controller.signals.emergency_changed.connect(
+            lambda active, reason: emergency_events.append((active, reason))
+        )
+
         # 先塞一条未处理的命令，确认急停会清空队列并归零
         ok = await self.controller.add_command(
             CommandType.GUI_COMMAND, Channel.A, StrengthOperationType.SET_TO, 50, "before"
@@ -74,7 +79,7 @@ class ControllerEmergencyAndModeTests(unittest.IsolatedAsyncioTestCase):
         result = await self.controller.emergency_stop("manual")
         self.assertTrue(result)
         self.assertTrue(self.controller.emergency_active)
-        self.main_window.on_controller_emergency.assert_called_once()
+        self.assertEqual(emergency_events, [(True, "manual")])
         self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 0)
         self.device.set_strength.assert_any_await(Channel.B, StrengthOperationType.SET_TO, 0)
         self.device.clear_pulses.assert_any_await(Channel.A)
@@ -92,6 +97,7 @@ class ControllerEmergencyAndModeTests(unittest.IsolatedAsyncioTestCase):
         # 解除急停后命令恢复正常
         self.controller.release_emergency()
         self.assertFalse(self.controller.emergency_active)
+        self.assertEqual(emergency_events[-1], (False, "release"))
         allowed = await self.controller.add_command(
             CommandType.GUI_COMMAND, Channel.A, StrengthOperationType.SET_TO, 15, "after"
         )
@@ -173,6 +179,45 @@ class ControllerEmergencyAndModeTests(unittest.IsolatedAsyncioTestCase):
 
         self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 0)
         self.device.set_strength.assert_any_await(Channel.B, StrengthOperationType.SET_TO, 0)
+
+    async def test_controller_signals_sync_ui_without_direct_coupling(self):
+        _ensure_qapp()
+        # 控制器完全不传入 main_window，仅通过 Qt 信号同步 UI
+        ctrl = DGLabController(_make_device_mock(), Mock(), ui_callback=None)
+        mw = SimpleNamespace(settings={}, controller=ctrl, save_settings=Mock())
+        tab = ControllerSettingsTab(mw)
+        tab.bind_controller_settings()
+
+        try:
+            await ctrl.handle_osc_message_pad("/avatar/parameters/SoundPad/Volume", 0.55)
+            self.assertEqual(tab.strength_step_spinbox.value(), 55)
+
+            await ctrl.set_channel(2)  # Channel B
+            self.assertIn("B", tab.current_channel_label.text())
+
+            await ctrl.set_pulse_data(True, Channel.A, 4)
+            self.assertEqual(tab.pulse_mode_a_combobox.currentIndex(), 4)
+
+            real_sleep = asyncio.sleep
+
+            async def fast_sleep(_s):
+                await real_sleep(0.01)
+
+            with patch("dglab_controller.asyncio.sleep", new=fast_sleep):
+                prev_a = tab.enable_interaction_commands_a_checkbox.isChecked()
+                await ctrl.set_mode_timer_handle(Channel.A)
+                self.assertEqual(tab.enable_interaction_commands_a_checkbox.isChecked(), not prev_a)
+
+                prev_cb = tab.enable_chatbox_status_checkbox.isChecked()
+                await ctrl.chatbox_toggle_timer_handle()
+                self.assertEqual(tab.enable_chatbox_status_checkbox.isChecked(), not prev_cb)
+
+            # 关闭后信号被阻断，不会再更新 UI
+            await ctrl.close()
+            await ctrl.set_channel(0)
+            self.assertIn("B", tab.current_channel_label.text())
+        finally:
+            await ctrl.close()
 
 
 class SettingsPersistenceTests(unittest.TestCase):

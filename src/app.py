@@ -64,6 +64,7 @@ class MainWindow(QMainWindow):
         self.app_status_online = False
         # 急停锁定状态保存在主窗口，设备重连、控制器重建后依然生效
         self.emergency_latched = False
+        self._controller_signal_connections = []
 
         # Create the tab widget
         self.tab_widget = QTabWidget()
@@ -161,10 +162,24 @@ class MainWindow(QMainWindow):
         else:
             self.trigger_emergency_stop("button")
 
-    def on_controller_emergency(self):
-        """控制器侧（如游戏内 OSC 参数）触发急停后同步界面状态"""
-        self.emergency_latched = True
-        self.ton_damage_system_tab.on_emergency_stop()
+    def bind_controller_signals(self, controller):
+        """订阅控制器的状态信号（控制器重建时自动解绑旧连接）"""
+        for signal, slot in self._controller_signal_connections:
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._controller_signal_connections.clear()
+        signals = getattr(controller, 'signals', None)
+        if signals is not None:
+            signals.emergency_changed.connect(self.on_controller_emergency)
+            self._controller_signal_connections.append((signals.emergency_changed, self.on_controller_emergency))
+
+    def on_controller_emergency(self, active=True, reason="controller"):
+        """控制器侧（如游戏内 OSC 参数）触发或解除急停后同步界面状态"""
+        self.emergency_latched = bool(active)
+        if self.emergency_latched:
+            self.ton_damage_system_tab.on_emergency_stop()
         self.refresh_emergency_ui()
 
     def refresh_emergency_ui(self):
