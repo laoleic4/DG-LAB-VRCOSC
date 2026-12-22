@@ -207,7 +207,7 @@ class TestWaveformShareCodec:
     def test_tampered_hash_rejected(self):
         from waveform_share_codec import WaveformShareCodec
         code = WaveformShareCodec.encode_pulse("t", self.OPS)
-        bad = code[:-2] + "ff"
+        bad = code[:-2] + ("00" if code.endswith("ff") else "ff")
         parsed = WaveformShareCodec.decode_share_code(bad)
         assert not parsed.validation.is_valid
         assert any("校验失败" in e or "完整性" in e for e in parsed.validation.errors)

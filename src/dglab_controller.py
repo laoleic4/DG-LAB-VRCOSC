@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 # 游戏内急停参数：avatar 上的 Bool 参数置为 true 时立即急停
 PANIC_OSC_ADDRESS = "/avatar/parameters/DGLAB/Panic"
 
+# OSC 状态回写参数前缀（用于驱动 VRChat Avatar 指示灯/HUD）
+OSC_FEEDBACK_PREFIX = "/avatar/parameters/DGLAB"
+LOW_BATTERY_THRESHOLD = 20
+
 
 class DGLabController:
     def __init__(self, client, osc_client, ui_callback=None):
@@ -46,6 +50,11 @@ class DGLabController:
         self.fire_mode_origin_strength_a = 0  # 进入一键开火模式前的强度值
         self.fire_mode_origin_strength_b = 0
         self.enable_chatbox_status = 1  # ChatBox 发送状态 (双向，游戏内暂无直接开关变量)
+        self.chatbox_compact_mode = False  # ChatBox 精简显示模式
+        self.idle_timeout_minutes = 0  # 空闲自动归零时间（分钟，0 表示关闭）
+        self.last_activity_time = time.time()
+        self.battery_level = None  # 蓝牙主机电量（0-100），WebSocket 模式为 None
+        self._last_osc_feedback = {}  # OSC 状态回写去重缓存
         # 急停锁定：为 True 时丢弃所有强度命令并停止波形下发，直到手动解除
         self.emergency_active = False
         self.previous_chatbox_status = 1
@@ -128,6 +137,7 @@ class DGLabController:
                 elif self.previous_chatbox_status: # clear chatbox
                     self.send_message_to_vrchat_chatbox("")
                     self.previous_chatbox_status = False
+                await self.check_idle_timeout()
             except Exception as e:
                 logger.error(f"periodic_status_update 任务中发生错误: {e}")
                 await asyncio.sleep(5)  # 延迟后重试
@@ -618,18 +628,85 @@ class DGLabController:
         if self.emergency_active:
             self.send_message_to_vrchat_chatbox("[EMERGENCY STOP] 急停中，已锁定输出")
         elif self.last_strength:
-            mode_name_a = "交互" if self.enable_interaction_mode_a else "面板"
-            mode_name_b = "交互" if self.enable_interaction_mode_b else "面板"
-            channel_strength = f"[A]: {self.last_strength.a} B: {self.last_strength.b}" if self.current_select_channel == Channel.A else f"A: {self.last_strength.a} [B]: {self.last_strength.b}"
-            self.send_message_to_vrchat_chatbox(
-                f"Limit A: {self.last_strength.a_limit} B: {self.last_strength.b_limit}\n"
-                f"Mode A: {mode_name_a} B: {mode_name_b} \n"
-                f"Pattern A: {PULSE_NAME[self.pulse_mode_a]} B: {PULSE_NAME[self.pulse_mode_b]} \n"
-                f"Fire: +{self.fire_mode_strength_step} Adjust Step: {self.adjust_strength_step}\n"
-                f"Intensity: {channel_strength} \n"
+            low_bat = (
+                f" [BAT {self.battery_level}%]"
+                if self.battery_level is not None and 0 < self.battery_level <= LOW_BATTERY_THRESHOLD
+                else ""
             )
+            if self.chatbox_compact_mode:
+                self.send_message_to_vrchat_chatbox(
+                    f"A: {self.last_strength.a}/{self.last_strength.a_limit} [{PULSE_NAME[self.pulse_mode_a]}] | "
+                    f"B: {self.last_strength.b}/{self.last_strength.b_limit} [{PULSE_NAME[self.pulse_mode_b]}]{low_bat}"
+                )
+            else:
+                mode_name_a = "交互" if self.enable_interaction_mode_a else "面板"
+                mode_name_b = "交互" if self.enable_interaction_mode_b else "面板"
+                channel_strength = f"[A]: {self.last_strength.a} B: {self.last_strength.b}" if self.current_select_channel == Channel.A else f"A: {self.last_strength.a} [B]: {self.last_strength.b}"
+                bat_line = f"Battery: {self.battery_level}% (LOW)\n" if low_bat else ""
+                self.send_message_to_vrchat_chatbox(
+                    f"Limit A: {self.last_strength.a_limit} B: {self.last_strength.b_limit}\n"
+                    f"Mode A: {mode_name_a} B: {mode_name_b} \n"
+                    f"Pattern A: {PULSE_NAME[self.pulse_mode_a]} B: {PULSE_NAME[self.pulse_mode_b]} \n"
+                    f"Fire: +{self.fire_mode_strength_step} Adjust Step: {self.adjust_strength_step}\n"
+                    f"Intensity: {channel_strength} \n"
+                    f"{bat_line}"
+                )
         else:
             self.send_message_to_vrchat_chatbox("未连接")
+
+    def sync_osc_feedback(self, battery_level=None):
+        """将当前设备状态回写为 VRChat Avatar OSC 参数（仅在值变化时发送）"""
+        if battery_level is not None:
+            self.battery_level = battery_level
+        if self.osc_client is None:
+            return
+
+        payload = {
+            f"{OSC_FEEDBACK_PREFIX}/Connected": bool(self.app_status_online),
+            f"{OSC_FEEDBACK_PREFIX}/Emergency": bool(self.emergency_active),
+        }
+        if self.last_strength is not None:
+            a_lim = self.last_strength.a_limit
+            b_lim = self.last_strength.b_limit
+            payload[f"{OSC_FEEDBACK_PREFIX}/StrengthA"] = round(
+                max(0.0, min(1.0, self.last_strength.a / a_lim)) if a_lim > 0 else 0.0, 4
+            )
+            payload[f"{OSC_FEEDBACK_PREFIX}/StrengthB"] = round(
+                max(0.0, min(1.0, self.last_strength.b / b_lim)) if b_lim > 0 else 0.0, 4
+            )
+        if self.battery_level is not None and self.battery_level > 0:
+            payload[f"{OSC_FEEDBACK_PREFIX}/Battery"] = round(
+                max(0.0, min(1.0, self.battery_level / 100.0)), 4
+            )
+
+        for address, value in payload.items():
+            if self._last_osc_feedback.get(address) == value:
+                continue
+            try:
+                self.osc_client.send_message(address, value)
+                self._last_osc_feedback[address] = value
+            except Exception as e:
+                logger.debug(f"OSC 状态回写失败 {address}: {e}")
+
+    async def check_idle_timeout(self):
+        """空闲自动归零：超过设定分钟数无任何操作且当前存在输出时，将 A/B 强度归零"""
+        if self.idle_timeout_minutes <= 0 or self.emergency_active or not self.app_status_online:
+            return
+        if time.time() - self.last_activity_time < self.idle_timeout_minutes * 60:
+            return
+        has_output = any(
+            self.channel_states[ch]["current_strength"] > 0 for ch in (Channel.A, Channel.B)
+        )
+        if not has_output and self.last_strength is not None:
+            has_output = self.last_strength.a > 0 or self.last_strength.b > 0
+        if not has_output:
+            return
+        logger.warning(f"已连续 {self.idle_timeout_minutes} 分钟无操作，自动将 A/B 通道强度归零")
+        self.last_activity_time = time.time()
+        for channel in (Channel.A, Channel.B):
+            await self.add_command(
+                CommandType.GUI_COMMAND, channel, StrengthOperationType.SET_TO, 0, "idle_auto_zero"
+            )
 
     async def add_command(self, command_type, channel, operation, value, source_id=None):
         """添加命令到队列，带冷却检查
@@ -652,6 +729,8 @@ class DGLabController:
         
         # 记录时间并加入队列
         self.command_sources[source_key] = now
+        if source_id != "idle_auto_zero":
+            self.last_activity_time = now
         await self.command_queue.put(ChannelCommand(command_type, channel, operation, value, source_id, now))
         logger.debug(f"已添加命令: {command_type.name}, 通道: {channel}, 操作: {operation}, 值: {value}")
         return True
@@ -703,6 +782,7 @@ class DGLabController:
             except Exception as e:
                 success = False
                 logger.error(f"急停：通道 {channel.name} 清空波形失败: {e}")
+        self.sync_osc_feedback()
         return success
 
     def release_emergency(self):
@@ -712,6 +792,7 @@ class DGLabController:
         self.emergency_active = False
         self.pulse_last_update_time = {}
         self.invalidate_sps_target()
+        self.sync_osc_feedback()
         logger.warning("已解除急停，强度保持为 0")
 
     async def process_commands(self):

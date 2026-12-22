@@ -2,7 +2,12 @@
 
 这是与 **VRChat** 游戏联动的郊狼 (DG-LAB) **3.0** 设备控制程序，通过 VRChat 游戏内的 avatars 互动和其他事件来控制设备的输出。
 
-- **兼容设备**：通过 WebSocket 控制 DG-LAB APP，目前只适配 DG-LAB 3.0 主机。
+- **兼容设备**：支持通过 WebSocket 控制 DG-LAB APP，以及通过 **蓝牙直连** 控制 DG-LAB 3.0 主机（详见 [docs/bluetooth-port.md](docs/bluetooth-port.md)）。
+
+- **安全机制**：
+  - **急停**：窗口右上角常驻急停按钮、全局快捷键（默认 `Ctrl+Alt+F12`，游戏中也有效）以及 VRChat 参数 `/avatar/parameters/DGLAB/Panic`（置 `true` 触发），触发后立即将 A/B 强度归零并锁定输出，直到在界面手动解除。
+  - **空闲自动归零**：可在「控制器设置」中配置无操作超时自动归零（分钟）。
+  - **状态回写（OSC）**：实时向 VRChat 回写 `/avatar/parameters/DGLAB/Connected`、`Emergency`、`StrengthA`、`StrengthB`、`Battery` 参数，方便模型制作指示灯或 HUD。
 
 - **VRChat Avatar 联动功能** ( **OSC**)：
 
@@ -27,7 +32,7 @@
 
 视频使用教程: https://www.bilibili.com/video/BV1k81VYfETR
 
-1. 下载 [最新正式 Release](https://github.com/ccvrc/DG-LAB-VRCOSC/releases/latest) 中的 `DG-LAB-VRCOSC.zip`，解压后运行。
+1. 下载 [最新正式 Release](https://github.com/laoleic4/DG-LAB-VRCOSC/releases/latest) 中的 `DG-LAB-VRCOSC.zip`，解压后运行。
 2. 点击主界面的 `启动` 来生成二维码，然后使用 DG-LAB APP 连接 DG-LAB 3.0 主机，点击 APP 中的 `SOCKET控制` 然后扫描此处二维码连接设备。
 3. 在 VRChat 中开启 OSC。网络配置默认启用「自动发现 VRChat（OSCQuery）」：程序自动分配接收端口并发现本机 VRChat 的发送目标，无需填写 OSC 端口或设置 `--osc` 启动参数。程序和 VRChat 的启动顺序不限。
 4. 如果遇到问题，可以查看网络配置中的 OSC 状态和日志。网卡及 WebSocket 端口用于 DG-LAB APP 扫码连接，与 VRChat 的自动 OSC 端口独立。
@@ -44,7 +49,7 @@
 
 检查到更新后，由用户确认下载并安装。选择不同通道后可以手动检查更新；切回正式 Release 时，可安装相同基础版本或更高版本的正式包，不会自动降级到更早版本。安装会替换程序文件并保留同目录的用户配置。源码运行时，更新按钮打开相应 GitHub 发布页面。
 
-Actions 构建会同时保存在 [工作流 Artifacts](https://github.com/ccvrc/DG-LAB-VRCOSC/actions/workflows/build-python-app.yml) 和带有 `build-` 标签的 [GitHub 预发布页面](https://github.com/ccvrc/DG-LAB-VRCOSC/releases)。程序下载的是同一次构建的公开 Release 附件，因此无需登录 GitHub 或填写访问令牌。网络需要能够访问 GitHub；访问失败时会显示错误，不会切换到第三方镜像。
+Actions 构建会同时保存在 [工作流 Artifacts](https://github.com/laoleic4/DG-LAB-VRCOSC/actions/workflows/build-python-app.yml) 和带有 `build-` 标签的 [GitHub 预发布页面](https://github.com/laoleic4/DG-LAB-VRCOSC/releases)。程序下载的是同一次构建的公开 Release 附件，因此无需登录 GitHub 或填写访问令牌。网络需要能够访问 GitHub；访问失败时会显示错误，不会切换到第三方镜像。
 
 ### OSC 自动发现
 
@@ -55,7 +60,7 @@ Actions 构建会同时保存在 [工作流 Artifacts](https://github.com/ccvrc/
 
 ## 问题反馈
 
-如果在使用过程中遇到问题，欢迎在 [Issues](https://github.com/ccvrc/DG-LAB-VRCOSC/issues) 中提出。
+如果在使用过程中遇到问题，欢迎在 [Issues](https://github.com/laoleic4/DG-LAB-VRCOSC/issues) 中提出（本项目基于 [ccvrc/DG-LAB-VRCOSC](https://github.com/ccvrc/DG-LAB-VRCOSC) 持续开发）。
 
 访问[问题收集表](https://qiz80xlgzfj.feishu.cn/base/Db7KbBBmfaQmoXsk2BGcBddrnoc?table=tbl2hzoJWjaUkyyT&view=vewMnpNgGD)以查看当前收集到的BUG。
 

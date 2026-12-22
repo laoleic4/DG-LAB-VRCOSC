@@ -12,8 +12,9 @@ from pydglab_ws import Channel, StrengthData, StrengthOperationType
 import command_types
 import dglab_controller
 from command_types import CommandType
-from dglab_controller import DGLabController, PANIC_OSC_ADDRESS
+from dglab_controller import DGLabController, OSC_FEEDBACK_PREFIX, PANIC_OSC_ADDRESS
 from global_hotkey import parse_hotkey
+from gui.bluetooth_panel import BluetoothPanel
 from gui.controller_settings_tab import ControllerSettingsTab
 from gui.ton_damage_system_tab import TonDamageSystemTab
 from ton_websocket_handler import WebSocketClient
@@ -128,6 +129,51 @@ class ControllerEmergencyAndModeTests(unittest.IsolatedAsyncioTestCase):
             await real_sleep(0.06)
         self.assertEqual(self.controller.enable_interaction_mode_a, not initial)
 
+    async def test_osc_feedback_and_deduplication(self):
+        self.controller.app_status_online = True
+        self.controller.last_strength = StrengthData(a=50, b=25, a_limit=100, b_limit=50)
+        self.controller.sync_osc_feedback(battery_level=80)
+
+        sent = {call.args[0]: call.args[1] for call in self.osc.send_message.call_args_list}
+        self.assertEqual(sent[f"{OSC_FEEDBACK_PREFIX}/Connected"], True)
+        self.assertEqual(sent[f"{OSC_FEEDBACK_PREFIX}/Emergency"], False)
+        self.assertEqual(sent[f"{OSC_FEEDBACK_PREFIX}/StrengthA"], 0.5)
+        self.assertEqual(sent[f"{OSC_FEEDBACK_PREFIX}/StrengthB"], 0.5)
+        self.assertEqual(sent[f"{OSC_FEEDBACK_PREFIX}/Battery"], 0.8)
+
+        # 相同状态再次同步不应重复发送
+        self.osc.send_message.reset_mock()
+        self.controller.sync_osc_feedback(battery_level=80)
+        self.osc.send_message.assert_not_called()
+
+        # 电量变化只发变化的字段
+        self.controller.sync_osc_feedback(battery_level=15)
+        self.osc.send_message.assert_called_once_with(f"{OSC_FEEDBACK_PREFIX}/Battery", 0.15)
+
+    async def test_chatbox_compact_mode_and_low_battery_indicator(self):
+        self.controller.chatbox_compact_mode = True
+        self.controller.battery_level = 15
+        self.controller.last_strength = StrengthData(a=20, b=10, a_limit=100, b_limit=80)
+        await self.controller.send_strength_status()
+
+        msg = self.osc.send_message.call_args.args[1][0]
+        self.assertNotIn("\n", msg)
+        self.assertIn("A: 20/100", msg)
+        self.assertIn("B: 10/80", msg)
+        self.assertIn("[BAT 15%]", msg)
+
+    async def test_idle_timeout_auto_zeroes_output(self):
+        self.controller.app_status_online = True
+        self.controller.idle_timeout_minutes = 5
+        self.controller.channel_states[Channel.A]["current_strength"] = 30
+        self.controller.last_activity_time -= 301
+
+        await self.controller.check_idle_timeout()
+        await asyncio.sleep(0.05)
+
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 0)
+        self.device.set_strength.assert_any_await(Channel.B, StrengthOperationType.SET_TO, 0)
+
 
 class SettingsPersistenceTests(unittest.TestCase):
     @classmethod
@@ -147,6 +193,8 @@ class SettingsPersistenceTests(unittest.TestCase):
         tab1.pulse_mode_a_combobox.setCurrentIndex(3)
         tab1.pulse_mode_b_combobox.setCurrentIndex(5)
         tab1.enable_chatbox_status_checkbox.setChecked(True)
+        tab1.chatbox_compact_checkbox.setChecked(True)
+        tab1.idle_timeout_spinbox.setValue(15)
         tab1.enable_interaction_commands_a_checkbox.setChecked(False)
         tab1.enable_ton_commands_checkbox.setChecked(False)
         tab1.persist_settings()
@@ -158,6 +206,8 @@ class SettingsPersistenceTests(unittest.TestCase):
         self.assertEqual(tab2.pulse_mode_a_combobox.currentIndex(), 3)
         self.assertEqual(tab2.pulse_mode_b_combobox.currentIndex(), 5)
         self.assertTrue(tab2.enable_chatbox_status_checkbox.isChecked())
+        self.assertTrue(tab2.chatbox_compact_checkbox.isChecked())
+        self.assertEqual(tab2.idle_timeout_spinbox.value(), 15)
         self.assertFalse(tab2.enable_interaction_commands_a_checkbox.isChecked())
         self.assertFalse(tab2.enable_ton_commands_checkbox.isChecked())
 
@@ -278,3 +328,53 @@ class TonDamageLogicTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, 2)
         # 相同错误只上报一次，避免刷屏
         self.assertEqual(len(errors), 1)
+
+
+class BluetoothPanelEnhancementsTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        _ensure_qapp()
+
+    async def test_restore_last_device_and_low_battery_highlight(self):
+        mw = SimpleNamespace(
+            settings={
+                "bluetooth_address": "AA:BB:CC:DD:EE:FF",
+                "bluetooth_name": "47L121000",
+                "bluetooth_auto_reconnect": True,
+            }
+        )
+        panel = BluetoothPanel(mw, lambda: Mock())
+        self.assertEqual(panel.device_combo.count(), 1)
+        self.assertIn("AA:BB:CC:DD:EE:FF", panel.device_combo.itemText(0))
+
+        panel.update_battery(15)
+        self.assertIn("15%", panel.battery_label.text())
+        self.assertIn("#c0392b", panel.battery_label.styleSheet())
+
+        panel.update_battery(80)
+        self.assertEqual(panel.battery_label.styleSheet(), "")
+
+    async def test_auto_reconnect_on_unexpected_disconnect(self):
+        mw = SimpleNamespace(
+            settings={
+                "bluetooth_address": "AA:BB:CC:DD:EE:FF",
+                "bluetooth_name": "47L121000",
+                "bluetooth_auto_reconnect": True,
+            }
+        )
+        fake_client = Mock()
+        fake_client.is_connected = False
+        fake_client.connect = AsyncMock(return_value=True)
+        fake_client.set_connected_callback = Mock()
+        fake_client.set_disconnected_callback = Mock()
+
+        panel = BluetoothPanel(mw, lambda: fake_client)
+        panel.ensure_client()
+        panel.on_client_ready = AsyncMock()
+
+        with patch("gui.bluetooth_panel.AUTO_RECONNECT_INTERVAL", 0.01):
+            await panel._on_disconnected()
+            await asyncio.sleep(0.05)
+
+        fake_client.connect.assert_awaited_once()
+        panel.on_client_ready.assert_awaited_once_with(fake_client)

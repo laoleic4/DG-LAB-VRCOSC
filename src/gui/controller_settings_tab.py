@@ -65,10 +65,16 @@ class ControllerSettingsTab(QWidget):
         self.allow_a_channel_update = True
         self.allow_b_channel_update = True
 
-        # ChatBox状态开关
+        # ChatBox状态开关 + 精简模式
+        chatbox_layout = QHBoxLayout()
         self.enable_chatbox_status_checkbox = QCheckBox(_("controller_tab.enable_chatbox"))
         self.enable_chatbox_status_checkbox.setChecked(False)
-        self.controller_form.addRow(self.enable_chatbox_status_checkbox)
+        chatbox_layout.addWidget(self.enable_chatbox_status_checkbox)
+        self.chatbox_compact_checkbox = QCheckBox(_("controller_tab.chatbox_compact"))
+        self.chatbox_compact_checkbox.setChecked(False)
+        chatbox_layout.addWidget(self.chatbox_compact_checkbox)
+        chatbox_layout.addStretch()
+        self.controller_form.addRow(chatbox_layout)
 
         # 波形模式选择
         self.pulse_mode_a_combobox = QComboBox()
@@ -150,6 +156,14 @@ class ControllerSettingsTab(QWidget):
         self.adjust_strength_step_spinbox.setValue(5)
         self.controller_form.addRow(_("controller_tab.adjust_step") + ":", self.adjust_strength_step_spinbox)
 
+        # 空闲自动归零（分钟，0=关闭）
+        self.idle_timeout_spinbox = QSpinBox()
+        self.idle_timeout_spinbox.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
+        self.idle_timeout_spinbox.setRange(0, 120)
+        self.idle_timeout_spinbox.setValue(0)
+        self.idle_timeout_label = QLabel(_("controller_tab.idle_timeout") + ":")
+        self.controller_form.addRow(self.idle_timeout_label, self.idle_timeout_spinbox)
+
         self.controller_group.setLayout(self.controller_form)
         self.layout.addRow(self.controller_group)
 
@@ -220,6 +234,8 @@ class ControllerSettingsTab(QWidget):
         self.pulse_mode_a_combobox.currentIndexChanged.connect(self._update_pulse_preview)
         self.pulse_mode_b_combobox.currentIndexChanged.connect(self._update_pulse_preview)
         self.enable_chatbox_status_checkbox.stateChanged.connect(self.update_chatbox_status)
+        self.chatbox_compact_checkbox.stateChanged.connect(self.update_chatbox_compact)
+        self.idle_timeout_spinbox.valueChanged.connect(self.update_idle_timeout)
         
         # 连接命令类型控制复选框
         self.enable_gui_commands_checkbox.stateChanged.connect(self.update_gui_commands_state)
@@ -233,7 +249,7 @@ class ControllerSettingsTab(QWidget):
         self._persist_timer.setSingleShot(True)
         self._persist_timer.setInterval(500)
         self._persist_timer.timeout.connect(self.persist_settings)
-        for spinbox in (self.strength_step_spinbox, self.adjust_strength_step_spinbox):
+        for spinbox in (self.strength_step_spinbox, self.adjust_strength_step_spinbox, self.idle_timeout_spinbox):
             spinbox.valueChanged.connect(self._schedule_persist)
         for combobox in (self.pulse_mode_a_combobox, self.pulse_mode_b_combobox):
             combobox.currentIndexChanged.connect(self._schedule_persist)
@@ -247,6 +263,7 @@ class ControllerSettingsTab(QWidget):
     def _persisted_checkboxes(self):
         return {
             'enable_chatbox': self.enable_chatbox_status_checkbox,
+            'chatbox_compact': self.chatbox_compact_checkbox,
             'enable_gui_commands': self.enable_gui_commands_checkbox,
             'enable_panel_commands': self.enable_panel_commands_checkbox,
             'enable_interaction_a': self.enable_interaction_commands_a_checkbox,
@@ -270,6 +287,7 @@ class ControllerSettingsTab(QWidget):
 
         restore_int(self.strength_step_spinbox, 'fire_strength_step')
         restore_int(self.adjust_strength_step_spinbox, 'adjust_strength_step')
+        restore_int(self.idle_timeout_spinbox, 'idle_timeout_minutes')
 
         for key, combobox in (('pulse_mode_a', self.pulse_mode_a_combobox),
                               ('pulse_mode_b', self.pulse_mode_b_combobox)):
@@ -292,6 +310,7 @@ class ControllerSettingsTab(QWidget):
             data = {
                 'fire_strength_step': self.strength_step_spinbox.value(),
                 'adjust_strength_step': self.adjust_strength_step_spinbox.value(),
+                'idle_timeout_minutes': self.idle_timeout_spinbox.value(),
                 'pulse_mode_a': self.pulse_mode_a_combobox.currentIndex(),
                 'pulse_mode_b': self.pulse_mode_b_combobox.currentIndex(),
             }
@@ -597,6 +616,8 @@ class ControllerSettingsTab(QWidget):
             self.dg_controller.pulse_mode_a = self.pulse_mode_a_combobox.currentIndex()
             self.dg_controller.pulse_mode_b = self.pulse_mode_b_combobox.currentIndex()
             self.dg_controller.enable_chatbox_status = self.enable_chatbox_status_checkbox.isChecked()
+            self.dg_controller.chatbox_compact_mode = self.chatbox_compact_checkbox.isChecked()
+            self.dg_controller.idle_timeout_minutes = self.idle_timeout_spinbox.value()
             # 急停锁定状态在控制器重建（如设备重连）后保持
             self.dg_controller.emergency_active = bool(getattr(self.main_window, 'emergency_latched', False))
             
@@ -700,6 +721,16 @@ class ControllerSettingsTab(QWidget):
             controller = self.main_window.controller
             controller.enable_chatbox_status = bool(state)
             logger.info(f"ChatBox status enabled: {controller.enable_chatbox_status}")
+
+    def update_chatbox_compact(self, state):
+        if self.main_window.controller:
+            self.main_window.controller.chatbox_compact_mode = bool(state)
+            logger.info(f"ChatBox compact mode: {self.main_window.controller.chatbox_compact_mode}")
+
+    def update_idle_timeout(self, minutes):
+        if self.main_window.controller:
+            self.main_window.controller.idle_timeout_minutes = minutes
+            logger.info(f"空闲自动归零已设为 {minutes} 分钟")
 
     def set_a_channel_strength(self, value):
         """根据滑动条的值设定 A 通道强度"""
@@ -864,6 +895,8 @@ class ControllerSettingsTab(QWidget):
         self.b_channel_label.setText(f"B {_('controller_tab.intensity')}: {self.b_channel_slider.value() if self.b_channel_slider else 0} / 100")
         
         self.enable_chatbox_status_checkbox.setText(_("controller_tab.enable_chatbox"))
+        self.chatbox_compact_checkbox.setText(_("controller_tab.chatbox_compact"))
+        self.idle_timeout_label.setText(_("controller_tab.idle_timeout") + ":")
         self.import_pulse_button.setText(_("controller_tab.import_pulse"))
         self.export_share_code_button.setText(_("controller_tab.export_share_code"))
         self.import_share_code_button.setText(_("controller_tab.import_share_code"))

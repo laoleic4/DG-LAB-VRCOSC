@@ -460,6 +460,7 @@ class NetworkConfigTab(QWidget):
                         controller.app_status_online = True
                         self.main_window.app_status_online = True
                         self.update_connection_status(controller.app_status_online)
+                        controller.sync_osc_feedback()
                         # Update UI components related to strength data
                         self.main_window.controller_settings_tab.update_channel_strength_labels(data)
                     elif isinstance(data, FeedbackButton):
@@ -469,10 +470,12 @@ class NetworkConfigTab(QWidget):
                         controller.app_status_online = False
                         self.main_window.app_status_online = False
                         self.update_connection_status(controller.app_status_online)
+                        controller.sync_osc_feedback()
                         await client.rebind()
                         logger.info("重新绑定成功")
                         controller.app_status_online = True
                         self.update_connection_status(controller.app_status_online)
+                        controller.sync_osc_feedback()
                         # 重连成功后重置波形更新时间，强制下一次循环重新发送波形
                         controller.pulse_last_update_time = {} 
                         # 同步UI状态到控制器
@@ -665,6 +668,7 @@ class NetworkConfigTab(QWidget):
                 self._mark_bluetooth_online(False)
                 if controller is not None:
                     controller.app_status_online = False
+                    controller.sync_osc_feedback()
         finally:
             if controller is not None:
                 await controller.close()
@@ -723,6 +727,7 @@ class NetworkConfigTab(QWidget):
             battery = getattr(client, 'battery_level', 0)
             if battery:
                 self.bluetooth_panel.update_battery(battery)
+            active.sync_osc_feedback(battery_level=battery if battery else None)
 
         client.set_strength_callback(on_strength)
 

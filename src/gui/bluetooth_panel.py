@@ -12,6 +12,7 @@ from typing import Awaitable, Callable, List, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QGroupBox,
     QHBoxLayout,
@@ -26,9 +27,14 @@ from dglab_bluetooth import BluetoothUnavailableError, bleak_available
 
 logger = logging.getLogger(__name__)
 
+LOW_BATTERY_THRESHOLD = 20
+AUTO_RECONNECT_INTERVAL = 5.0
+
 
 def _device_label(device) -> str:
-    return f"{device['name']} ({device['address']})  RSSI {device['rssi']}"
+    if 'rssi' in device and device['rssi'] is not None:
+        return f"{device['name']} ({device['address']})  RSSI {device['rssi']}"
+    return f"{device['name']} ({device['address']})"
 
 
 class BluetoothPanel(QGroupBox):
@@ -41,6 +47,9 @@ class BluetoothPanel(QGroupBox):
         self._client = None
         self._devices: List[dict] = []
         self._task: Optional[asyncio.Task] = None
+        self._reconnect_task: Optional[asyncio.Task] = None
+        self._manual_disconnect = False
+        self._low_battery_warned = False
 
         # 外部回调（由 NetworkConfigTab 设置）
         self.on_client_ready: Optional[Callable[[object], Awaitable[None]]] = None
@@ -68,6 +77,12 @@ class BluetoothPanel(QGroupBox):
         self.disconnect_button.setEnabled(False)
         self.disconnect_button.clicked.connect(self.disconnect_device)
         action_row.addWidget(self.disconnect_button)
+
+        self.auto_reconnect_checkbox = QCheckBox(str(_("bluetooth.auto_reconnect")))
+        settings = getattr(main_window, 'settings', {}) or {}
+        self.auto_reconnect_checkbox.setChecked(bool(settings.get('bluetooth_auto_reconnect', True)))
+        self.auto_reconnect_checkbox.toggled.connect(self._on_auto_reconnect_toggled)
+        action_row.addWidget(self.auto_reconnect_checkbox)
         action_row.addStretch()
         layout.addLayout(action_row)
 
@@ -104,6 +119,7 @@ class BluetoothPanel(QGroupBox):
         layout.addWidget(self.hint_label)
 
         self.setLayout(layout)
+        self._restore_last_device(settings)
         self._refresh_buttons()
 
         if not bleak_available():
@@ -138,8 +154,41 @@ class BluetoothPanel(QGroupBox):
         else:
             self.status_label.setStyleSheet("color: red;")
 
+    def _restore_last_device(self, settings: dict) -> None:
+        """启动时预填上次连接的蓝牙设备，方便直接点击连接"""
+        address = settings.get('bluetooth_address')
+        if not address:
+            return
+        name = settings.get('bluetooth_name') or 'DG-LAB V3'
+        device = {'name': name, 'address': address}
+        self._devices = [device]
+        self.device_combo.addItem(_device_label(device))
+
+    def _on_auto_reconnect_toggled(self, checked: bool) -> None:
+        settings = getattr(self.main_window, 'settings', None)
+        if settings is not None:
+            settings['bluetooth_auto_reconnect'] = bool(checked)
+            from config import save_settings
+            save_settings(settings)
+        if not checked:
+            self._cancel_reconnect()
+
+    def _cancel_reconnect(self) -> None:
+        if self._reconnect_task is not None and not self._reconnect_task.done():
+            self._reconnect_task.cancel()
+        self._reconnect_task = None
+
     def update_battery(self, level: int) -> None:
-        self.battery_label.setText(f"{_('bluetooth.battery')}: {level}%")
+        if 0 < level <= LOW_BATTERY_THRESHOLD:
+            self.battery_label.setText(f"{_('bluetooth.battery')}: {level}% ({_('bluetooth.low_battery')})")
+            self.battery_label.setStyleSheet("color: #c0392b; font-weight: bold;")
+            if not self._low_battery_warned:
+                self._low_battery_warned = True
+                logger.warning(f"蓝牙设备电量低: {level}%，请及时充电")
+        else:
+            self.battery_label.setText(f"{_('bluetooth.battery')}: {level}%")
+            self.battery_label.setStyleSheet("")
+            self._low_battery_warned = False
 
     # ============ 扫描 ============
 
@@ -190,6 +239,8 @@ class BluetoothPanel(QGroupBox):
         except RuntimeError:
             self._set_status(str(_("bluetooth.no_loop")), ok=False)
             return
+        self._manual_disconnect = False
+        self._cancel_reconnect()
         self._task = loop.create_task(self._connect_task())
         self._task.add_done_callback(self._task_done)
         self._set_status(str(_("bluetooth.connecting")))
@@ -215,8 +266,12 @@ class BluetoothPanel(QGroupBox):
 
         self._set_status(str(_("bluetooth.connected")), ok=True)
         if isinstance(device, dict):
-            self.main_window.settings['bluetooth_address'] = device['address']
-            self.main_window.settings['bluetooth_name'] = device['name']
+            settings = getattr(self.main_window, 'settings', None)
+            if settings is not None:
+                settings['bluetooth_address'] = device['address']
+                settings['bluetooth_name'] = device['name']
+                from config import save_settings
+                save_settings(settings)
         if self.on_client_ready:
             await self.on_client_ready(client)
 
@@ -228,6 +283,8 @@ class BluetoothPanel(QGroupBox):
         except RuntimeError:
             self._set_status(str(_("bluetooth.no_loop")), ok=False)
             return
+        self._manual_disconnect = True
+        self._cancel_reconnect()
         self._task = loop.create_task(self._disconnect_task())
         self._task.add_done_callback(self._task_done)
         self._refresh_buttons()
@@ -242,6 +299,8 @@ class BluetoothPanel(QGroupBox):
             logger.error(f"蓝牙断开失败: {exc}")
         self._set_status(str(_("bluetooth.disconnected")), ok=False)
         self.battery_label.setText(f"{_('bluetooth.battery')}: --")
+        self.battery_label.setStyleSheet("")
+        self._low_battery_warned = False
         if self.on_client_lost:
             await self.on_client_lost()
 
@@ -298,12 +357,58 @@ class BluetoothPanel(QGroupBox):
         return self._ensure_client()
 
     async def _on_connected(self) -> None:
+        self._cancel_reconnect()
         self._set_status(str(_("bluetooth.connected")), ok=True)
         self._refresh_buttons()
 
     async def _on_disconnected(self) -> None:
         self._set_status(str(_("bluetooth.disconnected")), ok=False)
+        self.battery_label.setText(f"{_('bluetooth.battery')}: --")
+        self.battery_label.setStyleSheet("")
+        self._low_battery_warned = False
         self._refresh_buttons()
+        if not self._manual_disconnect and self.auto_reconnect_checkbox.isChecked():
+            self._start_auto_reconnect()
+
+    def _start_auto_reconnect(self) -> None:
+        if self._reconnect_task is not None and not self._reconnect_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._reconnect_task = loop.create_task(self._auto_reconnect_loop())
+
+    async def _auto_reconnect_loop(self) -> None:
+        """意外断线后按间隔尝试重连上次设备"""
+        settings = getattr(self.main_window, 'settings', {}) or {}
+        address = settings.get('bluetooth_address')
+        device = {'name': settings.get('bluetooth_name') or 'DG-LAB V3', 'address': address} if address else None
+        try:
+            while not self._manual_disconnect and self.auto_reconnect_checkbox.isChecked():
+                client = self._client
+                if client is None or getattr(client, 'is_connected', False):
+                    return
+                self._set_status(str(_("bluetooth.reconnecting")))
+                await asyncio.sleep(AUTO_RECONNECT_INTERVAL)
+                if self._manual_disconnect or not self.auto_reconnect_checkbox.isChecked():
+                    return
+                if getattr(client, 'is_connected', False):
+                    return
+                try:
+                    ok = await client.connect(device)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(f"蓝牙自动重连失败: {exc}")
+                    continue
+                if ok:
+                    logger.info("蓝牙自动重连成功")
+                    self._set_status(str(_("bluetooth.connected")), ok=True)
+                    self._refresh_buttons()
+                    if self.on_client_ready:
+                        await self.on_client_ready(client)
+                    return
+        except asyncio.CancelledError:
+            return
 
     def _task_done(self, task) -> None:
         if task is self._task:
@@ -321,6 +426,7 @@ class BluetoothPanel(QGroupBox):
         self.scan_button.setText(str(_("bluetooth.scan")))
         self.connect_button.setText(str(_("bluetooth.connect")))
         self.disconnect_button.setText(str(_("bluetooth.disconnect")))
+        self.auto_reconnect_checkbox.setText(str(_("bluetooth.auto_reconnect")))
         self.apply_limit_button.setText(str(_("bluetooth.apply_limit")))
         if not bleak_available():
             self.hint_label.setText(str(_("bluetooth.missing_dependency")))
