@@ -10,7 +10,7 @@ import requests
 
 from config import get_active_ip_addresses, save_settings
 from pydglab_ws import DGLabWSServer, RetCode, StrengthData, FeedbackButton
-from dglab_controller import DGLabController
+from dglab_controller import DGLabController, PANIC_OSC_ADDRESS
 from qasync import asyncio
 from pythonosc import osc_server, dispatcher, udp_client
 from i18n import translate as _, language_signals, LANGUAGES, get_current_language, set_language
@@ -881,7 +881,8 @@ class NetworkConfigTab(QWidget):
             "/avatar/parameters/SoundPad/Button/*",
             "/avatar/parameters/SoundPad/Volume",
             "/avatar/parameters/SoundPad/Page",
-            "/avatar/parameters/SoundPad/PanelControl"
+            "/avatar/parameters/SoundPad/PanelControl",
+            PANIC_OSC_ADDRESS,  # 游戏内急停
         ]
         for address in panel_addresses:
             handler = functools.partial(self.handle_osc_message_task_pad, controller=controller)

@@ -164,6 +164,8 @@ ton_tab:
   death_penalty: "死亡惩罚强度"
   death_penalty_time: "死亡惩罚持续时间 (秒)"
   unknown: "未知"
+  channels: "作用通道"
+  reconnecting: "未连接，自动重连中"
 
 log_tab:
   title: "日志查看"
@@ -221,3 +223,9 @@ about_tab:
 gui:
   pulse_preview:
     empty: "无波形数据"
+
+emergency:
+  button: "急停"
+  release: "解除急停（已锁定输出）"
+  tooltip_global: "立即将 A/B 强度归零并锁定输出。全局快捷键 {hotkey}（游戏中也有效），游戏内参数 DGLAB/Panic 也可触发。"
+  tooltip_local: "立即将 A/B 强度归零并锁定输出。快捷键 {hotkey}（全局注册失败，仅程序窗口内有效），游戏内参数 DGLAB/Panic 也可触发。"

@@ -206,6 +206,9 @@ class ControllerSettingsTab(QWidget):
         # 启动时从 settings.yml 恢复已导入的波形
         self.restore_imported_pulses()
 
+        # 恢复上次保存的控制器设置（必须在导入波形之后，波形索引才有效）
+        self.restore_persisted_settings()
+
         # 初始化波形预览
         self._update_pulse_preview()
 
@@ -224,6 +227,81 @@ class ControllerSettingsTab(QWidget):
         self.enable_interaction_commands_a_checkbox.stateChanged.connect(self.update_interaction_commands_a_state)
         self.enable_interaction_commands_b_checkbox.stateChanged.connect(self.update_interaction_commands_b_state)
         self.enable_ton_commands_checkbox.stateChanged.connect(self.update_ton_commands_state)
+
+        # 任何设置变化都延迟写入 settings.yml（合并连续变化，避免频繁写盘）
+        self._persist_timer = QTimer(self)
+        self._persist_timer.setSingleShot(True)
+        self._persist_timer.setInterval(500)
+        self._persist_timer.timeout.connect(self.persist_settings)
+        for spinbox in (self.strength_step_spinbox, self.adjust_strength_step_spinbox):
+            spinbox.valueChanged.connect(self._schedule_persist)
+        for combobox in (self.pulse_mode_a_combobox, self.pulse_mode_b_combobox):
+            combobox.currentIndexChanged.connect(self._schedule_persist)
+        for checkbox in self._persisted_checkboxes().values():
+            checkbox.stateChanged.connect(self._schedule_persist)
+
+    # ==================== 设置持久化 ====================
+
+    SETTINGS_KEY = 'controller'
+
+    def _persisted_checkboxes(self):
+        return {
+            'enable_chatbox': self.enable_chatbox_status_checkbox,
+            'enable_gui_commands': self.enable_gui_commands_checkbox,
+            'enable_panel_commands': self.enable_panel_commands_checkbox,
+            'enable_interaction_a': self.enable_interaction_commands_a_checkbox,
+            'enable_interaction_b': self.enable_interaction_commands_b_checkbox,
+            'enable_ton_commands': self.enable_ton_commands_checkbox,
+        }
+
+    def restore_persisted_settings(self):
+        """从 settings.yml 恢复控制器设置（在连接信号之前调用，不会触发保存）"""
+        try:
+            saved = self.main_window.settings.get(self.SETTINGS_KEY)
+        except AttributeError:
+            return
+        if not isinstance(saved, dict):
+            return
+
+        def restore_int(widget, key):
+            value = saved.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                widget.setValue(max(widget.minimum(), min(widget.maximum(), int(value))))
+
+        restore_int(self.strength_step_spinbox, 'fire_strength_step')
+        restore_int(self.adjust_strength_step_spinbox, 'adjust_strength_step')
+
+        for key, combobox in (('pulse_mode_a', self.pulse_mode_a_combobox),
+                              ('pulse_mode_b', self.pulse_mode_b_combobox)):
+            value = saved.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < combobox.count():
+                combobox.setCurrentIndex(value)
+
+        for key, checkbox in self._persisted_checkboxes().items():
+            value = saved.get(key)
+            if isinstance(value, bool):
+                checkbox.setChecked(value)
+        logger.info("已恢复上次保存的控制器设置")
+
+    def _schedule_persist(self, *_args):
+        self._persist_timer.start()
+
+    def persist_settings(self):
+        """把当前控制器设置写入 settings.yml"""
+        try:
+            data = {
+                'fire_strength_step': self.strength_step_spinbox.value(),
+                'adjust_strength_step': self.adjust_strength_step_spinbox.value(),
+                'pulse_mode_a': self.pulse_mode_a_combobox.currentIndex(),
+                'pulse_mode_b': self.pulse_mode_b_combobox.currentIndex(),
+            }
+            for key, checkbox in self._persisted_checkboxes().items():
+                data[key] = checkbox.isChecked()
+            self.main_window.settings[self.SETTINGS_KEY] = data
+            if hasattr(self.main_window, 'save_settings'):
+                self.main_window.save_settings()
+        except Exception as e:
+            logger.error(f"保存控制器设置失败: {e}")
 
     def on_toggle_osc_debug(self, checked):
         """开关屏幕左上角的 OSC 消息调试浮层"""
@@ -519,6 +597,8 @@ class ControllerSettingsTab(QWidget):
             self.dg_controller.pulse_mode_a = self.pulse_mode_a_combobox.currentIndex()
             self.dg_controller.pulse_mode_b = self.pulse_mode_b_combobox.currentIndex()
             self.dg_controller.enable_chatbox_status = self.enable_chatbox_status_checkbox.isChecked()
+            # 急停锁定状态在控制器重建（如设备重连）后保持
+            self.dg_controller.emergency_active = bool(getattr(self.main_window, 'emergency_latched', False))
             
             # 绑定命令类型控制状态
             self.dg_controller.enable_gui_commands = self.enable_gui_commands_checkbox.isChecked()

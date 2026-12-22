@@ -164,6 +164,8 @@ ton_tab:
   death_penalty: "Death Penalty Strength"
   death_penalty_time: "Death Penalty Duration (sec)"
   unknown: "Unknown"
+  channels: "Target Channels"
+  reconnecting: "Disconnected, reconnecting"
 
 log_tab:
   title: "Log Viewer"
@@ -221,3 +223,9 @@ about_tab:
 gui:
   pulse_preview:
     empty: "No waveform data"
+
+emergency:
+  button: "E-STOP"
+  release: "Release E-STOP (output locked)"
+  tooltip_global: "Immediately set A/B intensity to 0 and lock output. Global hotkey {hotkey} (works in game); the avatar parameter DGLAB/Panic also triggers it."
+  tooltip_local: "Immediately set A/B intensity to 0 and lock output. Hotkey {hotkey} (global registration failed, only works in this window); the avatar parameter DGLAB/Panic also triggers it."

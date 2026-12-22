@@ -1,13 +1,15 @@
 import sys
 import asyncio
 import os
-from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget, QMessageBox
-from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget, QMessageBox, QPushButton
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import Qt
 from qasync import QEventLoop
 import logging
 import version
 
-from config import load_settings
+from config import load_settings, DEFAULT_SETTINGS
+from global_hotkey import GlobalHotkey
 from logger_config import setup_logging
 from i18n import set_language, translate as _, language_signals
 from update_handler import UpdateHandler, UpdateDialog
@@ -51,19 +53,6 @@ class MainWindow(QMainWindow):
         # 设置窗口图标
         self.setWindowIcon(QIcon(resource_path('docs/images/fish-cake.ico')))
 
-        default_settings = {
-            'interface': '',
-            'ip': '',
-            'port': 5678,
-            'osc_port': 9001,
-            'auto_update': True
-        }
-
-        self.settings = load_settings() or {}
-        for key, value in default_settings.items():
-            self.settings.setdefault(key, value)
-        # Load settings from file or use defaults
-
         # 初始化更新处理器
         self.update_handler = UpdateHandler(
             current_version = software_version,  
@@ -73,6 +62,8 @@ class MainWindow(QMainWindow):
         # Set initial controller to None
         self.controller = None
         self.app_status_online = False
+        # 急停锁定状态保存在主窗口，设备重连、控制器重建后依然生效
+        self.emergency_latched = False
 
         # Create the tab widget
         self.tab_widget = QTabWidget()
@@ -96,6 +87,15 @@ class MainWindow(QMainWindow):
         self.tab_widget.addTab(self.log_viewer_tab, _("main.tabs.log"))
         self.tab_widget.addTab(self.about_tab, _('about_tab.title'))
 
+        # 急停按钮（放在选项卡栏右上角，任何页面都可见，且不受连接状态禁用）
+        self.emergency_hotkey_text = str(self.settings.get('emergency_hotkey') or DEFAULT_SETTINGS['emergency_hotkey'])
+        self.emergency_button = QPushButton()
+        self.emergency_button.setCursor(Qt.PointingHandCursor)
+        self.emergency_button.clicked.connect(self.on_emergency_button_clicked)
+        self.tab_widget.setCornerWidget(self.emergency_button, Qt.TopRightCorner)
+        self.setup_emergency_hotkey()
+        self.refresh_emergency_ui()
+
         # Setup logging to the log viewer
         self.app_setup_logging()
         
@@ -111,8 +111,83 @@ class MainWindow(QMainWindow):
         self.log_handler = self.log_viewer_tab.log_handler
         logger.addHandler(self.log_handler)
 
-        # 限制日志框中的最大行数
-        self.log_viewer_tab.log_text_edit.textChanged.connect(lambda: self.limit_log_lines(max_lines=100))
+        # 限制日志框中的最大行数（由 QTextDocument 自动丢弃旧行，避免每次文本变化都遍历删除）
+        log_edit = self.log_viewer_tab.log_text_edit
+        log_edit.document().setMaximumBlockCount(500)
+        log_edit.textChanged.connect(self._scroll_log_to_end)
+
+    def _scroll_log_to_end(self):
+        """保持显示最新日志"""
+        scrollbar = self.log_viewer_tab.log_text_edit.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    # ==================== 急停 ====================
+
+    def setup_emergency_hotkey(self):
+        """注册全局急停快捷键；失败时退回到窗口内快捷键"""
+        self.emergency_hotkey = GlobalHotkey(parent=self)
+        self.emergency_hotkey.triggered.connect(lambda: self.trigger_emergency_stop("hotkey"))
+        self.emergency_hotkey_global = self.emergency_hotkey.register(self.emergency_hotkey_text)
+        if not self.emergency_hotkey_global:
+            sequence = QKeySequence(self.emergency_hotkey_text)
+            if not sequence.isEmpty():
+                self.emergency_shortcut = QShortcut(sequence, self)
+                self.emergency_shortcut.setContext(Qt.ApplicationShortcut)
+                self.emergency_shortcut.activated.connect(lambda: self.trigger_emergency_stop("shortcut"))
+                logger.warning(f"全局快捷键不可用，急停快捷键 {self.emergency_hotkey_text} 仅在程序窗口内有效")
+
+    def trigger_emergency_stop(self, source="button"):
+        """触发急停：归零并锁定输出，重复触发会再次发送归零指令"""
+        self.emergency_latched = True
+        self.ton_damage_system_tab.on_emergency_stop()
+        if self.controller is not None:
+            asyncio.ensure_future(self.controller.emergency_stop(source))
+        else:
+            logger.warning(f"急停已锁定（来源: {source}），当前未连接设备")
+        self.refresh_emergency_ui()
+
+    def release_emergency_stop(self):
+        """解除急停锁定（强度保持为 0）"""
+        self.emergency_latched = False
+        if self.controller is not None:
+            self.controller.release_emergency()
+        else:
+            logger.warning("已解除急停")
+        self.refresh_emergency_ui()
+
+    def on_emergency_button_clicked(self):
+        if self.emergency_latched or (self.controller is not None and self.controller.emergency_active):
+            self.release_emergency_stop()
+        else:
+            self.trigger_emergency_stop("button")
+
+    def on_controller_emergency(self):
+        """控制器侧（如游戏内 OSC 参数）触发急停后同步界面状态"""
+        self.emergency_latched = True
+        self.ton_damage_system_tab.on_emergency_stop()
+        self.refresh_emergency_ui()
+
+    def refresh_emergency_ui(self):
+        if self.emergency_latched:
+            self.emergency_button.setText(_("emergency.release"))
+            self.emergency_button.setStyleSheet(
+                "QPushButton { background-color: #f0ad4e; color: black; font-weight: bold; padding: 4px 12px; }")
+        else:
+            self.emergency_button.setText(f"{_('emergency.button')} ({self.emergency_hotkey_text})")
+            self.emergency_button.setStyleSheet(
+                "QPushButton { background-color: #d9534f; color: white; font-weight: bold; padding: 4px 12px; }")
+        tip_key = "emergency.tooltip_global" if getattr(self, 'emergency_hotkey_global', False) else "emergency.tooltip_local"
+        self.emergency_button.setToolTip(_(tip_key).format(hotkey=self.emergency_hotkey_text))
+
+    def closeEvent(self, event):
+        for tab in (self.controller_settings_tab, self.ton_damage_system_tab):
+            timer = getattr(tab, '_persist_timer', None)
+            if timer is not None and timer.isActive():
+                timer.stop()
+                tab.persist_settings()
+        if getattr(self, 'emergency_hotkey', None) is not None:
+            self.emergency_hotkey.unregister()
+        super().closeEvent(event)
 
     def limit_log_lines(self, max_lines=500):
         """限制 QTextEdit 中的最大行数，保留颜色和格式，并保持显示最新日志"""
@@ -181,6 +256,7 @@ class MainWindow(QMainWindow):
         self.tab_widget.setTabText(4, _("main.tabs.ton"))
         self.tab_widget.setTabText(5, _("main.tabs.log"))
         self.tab_widget.setTabText(6, _('about_tab.title'))
+        self.refresh_emergency_ui()
         
         # 通知各个选项卡更新其UI
         # 通过发送信号或调用各选项卡的更新方法来实现

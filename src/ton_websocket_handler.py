@@ -1,78 +1,75 @@
 # ton_websocket_handler.py
+"""ToNSaveManager WebSocket API 客户端：断线后自动重连"""
 import asyncio
-import websockets
 import json
 import logging
-from PySide6.QtCore import Signal, QObject
-import qrcode
-import io
-from PySide6.QtGui import QPixmap
+
+import websockets
+from PySide6.QtCore import QObject, Signal
 
 logger = logging.getLogger(__name__)
 
-def generate_qrcode(data: str):
-    """生成二维码并转换为PySide6可显示的QPixmap"""
-    qr = qrcode.QRCode(version=1, error_correction=qrcode.constants.ERROR_CORRECT_L, box_size=6, border=2)
-    qr.add_data(data)
-    qr.make(fit=True)
-    img = qrcode.make_image(fill='black', back_color='white')
-
-    buffer = io.BytesIO()
-    img.save(buffer, format='PNG')
-    buffer.seek(0)
-
-    qimage = QPixmap()
-    qimage.loadFromData(buffer.read(), 'PNG')
-
-    return qimage
 
 class WebSocketClient(QObject):
-    status_update_signal = Signal(str)
+    status_update_signal = Signal(str)   # "connected" / "disconnected"
     message_received = Signal(str)
     error_signal = Signal(str)
 
-    def __init__(self, url):
+    def __init__(self, url, reconnect_interval=3.0):
         super().__init__()
         self.url = url
+        self.reconnect_interval = reconnect_interval
         self.websocket = None
+        self._closing = False
+        self._last_error = None
 
     async def start_connection(self):
-        """Starts the WebSocket connection and listens for messages."""
-        try:
-            async with websockets.connect(self.url) as ws:
-                self.websocket = ws
-                async for message in ws:
-                    # Process received message
-                    await self.process_message(message)
-        except Exception as e:
-            self.error_signal.emit(f"WebSocket connection error: {e}")
+        """连接并持续接收消息；连接失败或断开后按间隔自动重连，直到调用 close()/stop()"""
+        self._closing = False
+        while not self._closing:
+            try:
+                async with websockets.connect(self.url) as ws:
+                    self.websocket = ws
+                    self._last_error = None
+                    logger.info(f"已连接 ToN WebSocket: {self.url}")
+                    self.status_update_signal.emit("connected")
+                    async for message in ws:
+                        await self.process_message(message)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                error = f"WebSocket connection error: {e}"
+                # 同一错误只上报一次，避免 ToNSaveManager 未启动时每隔几秒刷屏
+                if not self._closing and error != self._last_error:
+                    self._last_error = error
+                    self.error_signal.emit(error)
+            finally:
+                was_connected = self.websocket is not None
+                self.websocket = None
+            if self._closing:
+                break
+            if was_connected:
+                logger.info("ToN WebSocket 已断开，准备重连")
+                self.status_update_signal.emit("disconnected")
+            await asyncio.sleep(self.reconnect_interval)
 
     async def process_message(self, message):
-        """Process the received WebSocket message and parse JSON."""
-        logger.info(message)
+        """解析 JSON 消息并转发"""
+        logger.debug(message)
         try:
-            # 直接解析收到的消息，不添加 'Received: ' 前缀
             json_data = json.loads(message)
-
-            self.message_received.emit(f"{json.dumps(json_data, indent=4)}")
-            self.status_update_signal.emit("connected")
-
-            # # Process based on message type
-            # if json_data.get("type") == "STATS":
-            #     stats_data = json_data.get("data", {})
-            #     formatted_stats = "\n".join([f"{key}: {value}" for key, value in stats_data.items()])
-            #     self.status_update_signal.emit(f"STATS Update:\n{formatted_stats}")
-            # else:
-            #     # Emit the full JSON formatted message for other types
-            #     self.status_update_signal.emit(f"{json.dumps(json_data, indent=4)}")
-        except json.JSONDecodeError:
-            # 如果消息不是 JSON 格式，显示原始消息
+        except (json.JSONDecodeError, TypeError):
             logger.warning("ws message is not json format")
-            self.message_received.emit(message)
-            self.status_update_signal.emit("error")
+            return
+        self.message_received.emit(json.dumps(json_data))
+
+    def stop(self):
+        """标记停止，正在等待的重连循环会在下次检查时退出"""
+        self._closing = True
 
     async def close(self):
-        """Close the WebSocket connection."""
+        """关闭连接并停止重连"""
+        self._closing = True
         if self.websocket:
             await self.websocket.close()
-            self.status_update_signal.emit("disconnected")
+        self.status_update_signal.emit("disconnected")

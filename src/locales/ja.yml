@@ -164,6 +164,8 @@ ton_tab:
   death_penalty: "死亡ペナルティ強度"
   death_penalty_time: "死亡ペナルティ持続時間（秒）"
   unknown: "不明"
+  channels: "対象チャンネル"
+  reconnecting: "未接続、自動再接続中"
 
 log_tab:
   title: "ログビューア"
@@ -221,3 +223,9 @@ about_tab:
 gui:
   pulse_preview:
     empty: "波形データなし"
+
+emergency:
+  button: "緊急停止"
+  release: "緊急停止を解除（出力ロック中）"
+  tooltip_global: "A/B の強度を即座に 0 にして出力をロックします。グローバルホットキー {hotkey}（ゲーム中も有効）、アバターパラメータ DGLAB/Panic でも発動します。"
+  tooltip_local: "A/B の強度を即座に 0 にして出力をロックします。ホットキー {hotkey}（グローバル登録に失敗したためこのウィンドウ内のみ有効）、アバターパラメータ DGLAB/Panic でも発動します。"

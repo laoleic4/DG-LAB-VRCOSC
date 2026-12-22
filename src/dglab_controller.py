@@ -4,8 +4,6 @@ dglab_controller.py
 import asyncio
 import math
 import time
-import uuid
-from enum import Enum
 
 from pydglab_ws import StrengthData, FeedbackButton, Channel, StrengthOperationType, RetCode, DGLabWSServer
 from pulse_data import PULSE_DATA, PULSE_NAME, is_imported_pulse
@@ -18,21 +16,9 @@ from sps_processor import SPSProcessor
 
 logger = logging.getLogger(__name__)
 
+# 游戏内急停参数：avatar 上的 Bool 参数置为 true 时立即急停
+PANIC_OSC_ADDRESS = "/avatar/parameters/DGLAB/Panic"
 
-class ChannelCommand:
-    def __init__(self, command_type, channel, operation, value, source_id=None, timestamp=None):
-        self.command_type = command_type  # 命令类型，决定优先级
-        self.channel = channel  # 目标通道
-        self.operation = operation  # 操作类型
-        self.value = value  # 操作值
-        self.source_id = source_id or str(uuid.uuid4())  # 来源标识
-        self.timestamp = timestamp or time.time()  # 时间戳
-    
-    def __lt__(self, other):
-        # 优先级比较函数，用于队列排序
-        if self.command_type.value != other.command_type.value:
-            return self.command_type.value < other.command_type.value
-        return self.timestamp < other.timestamp  # 同优先级按时间排序
 
 class DGLabController:
     def __init__(self, client, osc_client, ui_callback=None):
@@ -60,6 +46,8 @@ class DGLabController:
         self.fire_mode_origin_strength_a = 0  # 进入一键开火模式前的强度值
         self.fire_mode_origin_strength_b = 0
         self.enable_chatbox_status = 1  # ChatBox 发送状态 (双向，游戏内暂无直接开关变量)
+        # 急停锁定：为 True 时丢弃所有强度命令并停止波形下发，直到手动解除
+        self.emergency_active = False
         self.previous_chatbox_status = 1
         # 定时任务
         self.send_status_task = asyncio.create_task(self.periodic_status_update())  # 启动ChatBox发送任务
@@ -152,7 +140,7 @@ class DGLabController:
         """
         while True:
             try:
-                if self.last_strength:  # 当收到设备状态后再发送波形
+                if self.last_strength and not self.emergency_active:  # 当收到设备状态后再发送波形；急停期间不下发
                     current_time = asyncio.get_event_loop().time()
                     
                     # 使用锁防止并发访问
@@ -229,6 +217,11 @@ class DGLabController:
                 return
             
             value = args[0]
+            # 游戏内急停（只负责触发，解除需要在程序界面操作）
+            if address == PANIC_OSC_ADDRESS:
+                if value:
+                    await self.emergency_stop("osc")
+                return
             # 全局控制参数
             if address == "/avatar/parameters/SoundPad/Page":
                 await self.set_channel(value)
@@ -437,6 +430,11 @@ class DGLabController:
         if value is not None and old_mode == pulse_index:  # 仅对外部触发的检查模式变化
             logger.debug(f"波形模式未变化，跳过更新: {channel} {PULSE_NAME[pulse_index]}")
             return
+
+        # 急停期间只记录选择，不向设备下发波形（解除后由维护任务补发）
+        if self.emergency_active:
+            logger.info(f"急停中，暂不下发波形 {channel} {PULSE_NAME[pulse_index]}")
+            return
         
         # 使用锁确保波形更新的原子性
         async with self.pulse_update_lock:
@@ -494,10 +492,7 @@ class DGLabController:
                 self.chatbox_toggle_timer = None
 
     async def set_mode_timer_handle(self, channel):
-        """
-        长按按键切换 面板/交互 模式控制，目前已失效
-        TODO: FIX
-        """
+        """长按按键 1 秒后切换 面板/交互 模式控制"""
         await asyncio.sleep(1)
 
         if channel == Channel.A:
@@ -526,10 +521,11 @@ class DGLabController:
             self.enable_interaction_commands = self.enable_interaction_mode_a or self.enable_interaction_mode_b
 
     async def set_mode(self, value, channel):
-        """切换通道面板控制/交互模式"""
-        if not value:  # 只处理按下事件
-            return
-            
+        """切换通道面板控制/交互模式：按住 1 秒触发，提前松开则取消
+
+        注意：这里必须同时处理按下与松开事件，松开时要取消计时器，
+        否则短按也会在 1 秒后触发切换。
+        """
         if value == 1: # 按下按键
             if self.mode_toggle_timer is not None:
                 self.mode_toggle_timer.cancel()
@@ -619,7 +615,9 @@ class DGLabController:
         """
         通过 ChatBox 发送当前强度数值
         """
-        if self.last_strength:
+        if self.emergency_active:
+            self.send_message_to_vrchat_chatbox("[EMERGENCY STOP] 急停中，已锁定输出")
+        elif self.last_strength:
             mode_name_a = "交互" if self.enable_interaction_mode_a else "面板"
             mode_name_b = "交互" if self.enable_interaction_mode_b else "面板"
             channel_strength = f"[A]: {self.last_strength.a} B: {self.last_strength.b}" if self.current_select_channel == Channel.A else f"A: {self.last_strength.a} [B]: {self.last_strength.b}"
@@ -634,7 +632,13 @@ class DGLabController:
             self.send_message_to_vrchat_chatbox("未连接")
 
     async def add_command(self, command_type, channel, operation, value, source_id=None):
-        """添加命令到队列，带冷却检查"""
+        """添加命令到队列，带冷却检查
+
+        :return: 命令是否已入队（急停中或处于冷却期时返回 False）
+        """
+        if self.emergency_active:
+            logger.debug(f"急停中，已忽略命令: {command_type.name}, 来源: {source_id}")
+            return False
         now = time.time()
         source_key = f"{command_type.name}_{source_id or 'default'}"
         
@@ -644,12 +648,71 @@ class DGLabController:
             cooldown = self.source_cooldowns[command_type]
             if now - last_time < cooldown:
                 logger.debug(f"命令在冷却期内，已忽略: {command_type.name}, 来源: {source_id}")
-                return  # 在冷却期内，忽略命令
+                return False  # 在冷却期内，忽略命令
         
         # 记录时间并加入队列
         self.command_sources[source_key] = now
         await self.command_queue.put(ChannelCommand(command_type, channel, operation, value, source_id, now))
         logger.debug(f"已添加命令: {command_type.name}, 通道: {channel}, 操作: {operation}, 值: {value}")
+        return True
+
+    async def emergency_stop(self, reason="manual"):
+        """
+        急停：立即把 A/B 通道强度归零并清空波形队列。
+
+        直接调用设备接口、绕过命令队列；执行后进入锁定状态，所有命令都会被丢弃，
+        波形维护任务也会暂停，直到调用 release_emergency()。
+        :return: 设备指令是否全部发送成功
+        """
+        self.emergency_active = True
+        self.fire_mode_active = False
+        logger.warning(f"触发急停（来源: {reason}），A/B 通道强度归零并清空波形")
+        # 同步主窗口的锁定状态（游戏内 OSC 触发时主窗口尚不知情）
+        if self.main_window is not None and hasattr(self.main_window, 'on_controller_emergency'):
+            try:
+                self.main_window.on_controller_emergency()
+            except Exception as e:
+                logger.error(f"急停界面同步失败: {e}")
+
+        # 丢弃尚未执行的命令，避免急停后又被旧命令拉高
+        while True:
+            try:
+                self.command_queue.get_nowait()
+                self.command_queue.task_done()
+            except asyncio.QueueEmpty:
+                break
+
+        now = time.time()
+        for channel in (Channel.A, Channel.B):
+            state = self.channel_states[channel]
+            state["current_strength"] = 0
+            state["target_strength"] = 0
+            state["last_command_source"] = f"emergency_{reason}"
+            state["last_command_time"] = now
+        self.invalidate_sps_target()
+
+        success = True
+        for channel in (Channel.A, Channel.B):
+            try:
+                await self.client.set_strength(channel, StrengthOperationType.SET_TO, 0)
+            except Exception as e:
+                success = False
+                logger.error(f"急停：通道 {channel.name} 强度归零失败: {e}")
+            try:
+                await self.client.clear_pulses(channel)
+            except Exception as e:
+                success = False
+                logger.error(f"急停：通道 {channel.name} 清空波形失败: {e}")
+        return success
+
+    def release_emergency(self):
+        """解除急停锁定。强度保持为 0，波形会在下一次维护周期重新下发。"""
+        if not self.emergency_active:
+            return
+        self.emergency_active = False
+        self.pulse_last_update_time = {}
+        self.invalidate_sps_target()
+        logger.warning("已解除急停，强度保持为 0")
 
     async def process_commands(self):
         """处理命令队列的主循环"""
@@ -668,6 +731,10 @@ class DGLabController:
                 elif command.command_type == CommandType.TON_COMMAND and self.enable_ton_commands:
                     command_enabled = True
                 
+                # 急停中丢弃所有命令
+                if self.emergency_active:
+                    command_enabled = False
+
                 # 如果命令类型被禁用，则跳过处理
                 if not command_enabled:
                     logger.debug(f"命令类型 {command.command_type.name} 已禁用，跳过处理")
@@ -740,44 +807,64 @@ class DGLabController:
         except Exception as e:
             logger.error(f"处理 ToN 伤害数据出错: {e}", exc_info=True)
 
-    async def handle_ton_death(self, penalty_strength, penalty_time):
-        """处理 ToN 游戏死亡惩罚"""
+    def channel_limit(self, channel):
+        """返回设备上报的通道强度上限；尚未收到设备数据时返回 None"""
+        if not self.last_strength:
+            return None
+        return self.last_strength.a_limit if channel == Channel.A else self.last_strength.b_limit
+
+    async def handle_ton_death(self, penalty_strength, penalty_time, channels=None, restore_strength=None):
+        """
+        处理 ToN 游戏死亡惩罚
+
+        :param channels: 受影响的通道列表；为 None 时按交互开关选择（兼容旧行为）
+        :param restore_strength: 惩罚结束后恢复到的强度；为 None 时恢复惩罚前的强度
+        """
         try:
             logger.warning(f"触发死亡惩罚: 强度={penalty_strength}, 时间={penalty_time}秒")
-            
-            # 获取启用的通道
-            channels_to_affect = []
-            if self.enable_interaction_mode_a:
-                channels_to_affect.append(Channel.A)
-            if self.enable_interaction_mode_b:
-                channels_to_affect.append(Channel.B)
-            
-            # 如果没有启用任何通道，默认使用 A 通道
+
+            if channels is None:
+                channels_to_affect = []
+                if self.enable_interaction_mode_a:
+                    channels_to_affect.append(Channel.A)
+                if self.enable_interaction_mode_b:
+                    channels_to_affect.append(Channel.B)
+                # 如果没有启用任何通道，默认使用 A 通道
+                if not channels_to_affect:
+                    channels_to_affect = [Channel.A]
+            else:
+                channels_to_affect = list(channels)
             if not channels_to_affect:
-                channels_to_affect = [Channel.A]
-            
+                return
+
             # 记录原始强度
-            original_strengths = {}
+            original_strengths = {
+                channel: self.channel_states[channel]["current_strength"] for channel in channels_to_affect
+            }
+
+            # 设置惩罚强度（不超过设备上限）
             for channel in channels_to_affect:
-                original_strengths[channel] = self.channel_states[channel]["current_strength"]
-            
-            # 设置惩罚强度
-            for channel in channels_to_affect:
+                limit = self.channel_limit(channel)
+                strength = penalty_strength if limit is None else min(penalty_strength, limit)
                 await self.add_command(CommandType.TON_COMMAND,
                                      channel,
                                      StrengthOperationType.SET_TO,
-                                     penalty_strength,
-                                     "ton_death_penalty")
-            
+                                     strength,
+                                     f"ton_death_penalty_{channel.name}")
+
             # 等待惩罚时间结束
             await asyncio.sleep(penalty_time)
-            
-            # 恢复原始强度
+
+            # 恢复强度（急停中 add_command 会直接丢弃）
             for channel in channels_to_affect:
+                target = original_strengths[channel] if restore_strength is None else restore_strength
                 await self.add_command(CommandType.TON_COMMAND,
                                      channel,
                                      StrengthOperationType.SET_TO,
-                                     original_strengths[channel],
-                                     "ton_death_penalty_end")
+                                     target,
+                                     f"ton_death_penalty_end_{channel.name}")
+        except asyncio.CancelledError:
+            logger.info("死亡惩罚已取消")
+            raise
         except Exception as e:
             logger.error(f"处理 ToN 死亡惩罚出错: {e}", exc_info=True)

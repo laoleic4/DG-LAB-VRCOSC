@@ -18,6 +18,8 @@ command_types.py - 命令类型和命令队列处理
 - 状态一致：所有输出通过统一的处理器执行，确保设备状态与内部模型一致
 """
 
+import time
+import uuid
 from enum import Enum
 
 class CommandType(Enum):

@@ -1,0 +1,280 @@
+import asyncio
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+from pydglab_ws import Channel, StrengthData, StrengthOperationType
+
+import command_types
+import dglab_controller
+from command_types import CommandType
+from dglab_controller import DGLabController, PANIC_OSC_ADDRESS
+from global_hotkey import parse_hotkey
+from gui.controller_settings_tab import ControllerSettingsTab
+from gui.ton_damage_system_tab import TonDamageSystemTab
+from ton_websocket_handler import WebSocketClient
+
+
+def _ensure_qapp():
+    return QApplication.instance() or QApplication([])
+
+
+def _make_device_mock():
+    device = Mock()
+    device.set_strength = AsyncMock()
+    device.clear_pulses = AsyncMock()
+    device.add_pulses = AsyncMock()
+    return device
+
+
+class GlobalHotkeyParseTests(unittest.TestCase):
+    def test_valid_hotkeys(self):
+        self.assertEqual(parse_hotkey("Ctrl+Alt+F12"), (0x0002 | 0x0001, 0x7B))
+        self.assertEqual(parse_hotkey("shift+space"), (0x0004, 0x20))
+        self.assertEqual(parse_hotkey("F1"), (0, 0x70))
+        self.assertEqual(parse_hotkey("Ctrl+K"), (0x0002, ord("K")))
+
+    def test_invalid_hotkeys(self):
+        for bad in ("", "   ", "Ctrl+Alt", "A+B", "Ctrl+UnknownKey", "F25", None):
+            self.assertIsNone(parse_hotkey(bad), f"expected None for {bad!r}")
+
+
+class ControllerEmergencyAndModeTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.device = _make_device_mock()
+        self.osc = Mock()
+        self.main_window = Mock()
+        self.main_window.on_controller_emergency = Mock()
+        self.controller = DGLabController(self.device, self.osc, self.main_window)
+        self.controller.last_strength = StrengthData(a=40, b=30, a_limit=100, b_limit=100)
+
+    async def asyncTearDown(self):
+        await self.controller.close()
+
+    def test_channel_command_not_duplicated(self):
+        self.assertIs(dglab_controller.ChannelCommand, command_types.ChannelCommand)
+        cmd = command_types.ChannelCommand(
+            CommandType.GUI_COMMAND, Channel.A, StrengthOperationType.SET_TO, 10
+        )
+        self.assertTrue(cmd.source_id)
+        self.assertGreater(cmd.timestamp, 0)
+
+    async def test_emergency_stop_blocks_commands_and_release_restores(self):
+        # 先塞一条未处理的命令，确认急停会清空队列并归零
+        ok = await self.controller.add_command(
+            CommandType.GUI_COMMAND, Channel.A, StrengthOperationType.SET_TO, 50, "before"
+        )
+        self.assertTrue(ok)
+
+        result = await self.controller.emergency_stop("manual")
+        self.assertTrue(result)
+        self.assertTrue(self.controller.emergency_active)
+        self.main_window.on_controller_emergency.assert_called_once()
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 0)
+        self.device.set_strength.assert_any_await(Channel.B, StrengthOperationType.SET_TO, 0)
+        self.device.clear_pulses.assert_any_await(Channel.A)
+        self.device.clear_pulses.assert_any_await(Channel.B)
+
+        # 急停锁定期间命令和波形下发均被拒绝
+        self.device.reset_mock()
+        blocked = await self.controller.add_command(
+            CommandType.GUI_COMMAND, Channel.A, StrengthOperationType.SET_TO, 20, "during"
+        )
+        self.assertFalse(blocked)
+        await self.controller.set_pulse_data(None, Channel.A, 1)
+        self.device.add_pulses.assert_not_awaited()
+
+        # 解除急停后命令恢复正常
+        self.controller.release_emergency()
+        self.assertFalse(self.controller.emergency_active)
+        allowed = await self.controller.add_command(
+            CommandType.GUI_COMMAND, Channel.A, StrengthOperationType.SET_TO, 15, "after"
+        )
+        self.assertTrue(allowed)
+        await asyncio.sleep(0.05)
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 15)
+
+    async def test_osc_panic_triggers_but_false_does_not_release(self):
+        await self.controller.handle_osc_message_pad(PANIC_OSC_ADDRESS, True)
+        self.assertTrue(self.controller.emergency_active)
+
+        await self.controller.handle_osc_message_pad(PANIC_OSC_ADDRESS, False)
+        self.assertTrue(self.controller.emergency_active)
+
+    async def test_set_mode_short_press_cancels_long_press_toggles(self):
+        self.controller.main_window = None
+        initial = self.controller.enable_interaction_mode_a
+
+        # 短按：按下后立刻松开，不应切换模式
+        await self.controller.set_mode(1, Channel.A)
+        self.assertIsNotNone(self.controller.mode_toggle_timer)
+        await self.controller.set_mode(0, Channel.A)
+        self.assertIsNone(self.controller.mode_toggle_timer)
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.controller.enable_interaction_mode_a, initial)
+
+        # 长按：等待计时结束，应切换模式
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(_s):
+            await real_sleep(0.02)
+
+        with patch("dglab_controller.asyncio.sleep", new=fast_sleep):
+            await self.controller.set_mode(1, Channel.A)
+            await real_sleep(0.06)
+        self.assertEqual(self.controller.enable_interaction_mode_a, not initial)
+
+
+class SettingsPersistenceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _ensure_qapp()
+
+    def test_controller_settings_roundtrip(self):
+        saved_settings = {}
+        mw = SimpleNamespace(
+            settings=saved_settings,
+            controller=None,
+            save_settings=Mock(),
+        )
+        tab1 = ControllerSettingsTab(mw)
+        tab1.strength_step_spinbox.setValue(45)
+        tab1.adjust_strength_step_spinbox.setValue(12)
+        tab1.pulse_mode_a_combobox.setCurrentIndex(3)
+        tab1.pulse_mode_b_combobox.setCurrentIndex(5)
+        tab1.enable_chatbox_status_checkbox.setChecked(True)
+        tab1.enable_interaction_commands_a_checkbox.setChecked(False)
+        tab1.enable_ton_commands_checkbox.setChecked(False)
+        tab1.persist_settings()
+        mw.save_settings.assert_called_once()
+
+        tab2 = ControllerSettingsTab(mw)
+        self.assertEqual(tab2.strength_step_spinbox.value(), 45)
+        self.assertEqual(tab2.adjust_strength_step_spinbox.value(), 12)
+        self.assertEqual(tab2.pulse_mode_a_combobox.currentIndex(), 3)
+        self.assertEqual(tab2.pulse_mode_b_combobox.currentIndex(), 5)
+        self.assertTrue(tab2.enable_chatbox_status_checkbox.isChecked())
+        self.assertFalse(tab2.enable_interaction_commands_a_checkbox.isChecked())
+        self.assertFalse(tab2.enable_ton_commands_checkbox.isChecked())
+
+    def test_ton_settings_roundtrip(self):
+        saved_settings = {}
+        mw = SimpleNamespace(
+            settings=saved_settings,
+            controller=None,
+            app_status_online=False,
+            save_settings=Mock(),
+        )
+        tab1 = TonDamageSystemTab(mw)
+        tab1.damage_reduction_slider.setValue(7)
+        tab1.damage_strength_slider.setValue(120)
+        tab1.death_penalty_strength_slider.setValue(65)
+        tab1.death_penalty_time_spinbox.setValue(15)
+        tab1.channel_a_checkbox.setChecked(False)
+        tab1.channel_b_checkbox.setChecked(True)
+        tab1.persist_settings()
+        mw.save_settings.assert_called_once()
+
+        tab2 = TonDamageSystemTab(mw)
+        self.assertEqual(tab2.damage_reduction_slider.value(), 7)
+        self.assertEqual(tab2.damage_strength_slider.value(), 120)
+        self.assertEqual(tab2.death_penalty_strength_slider.value(), 65)
+        self.assertEqual(tab2.death_penalty_time_spinbox.value(), 15)
+        self.assertFalse(tab2.channel_a_checkbox.isChecked())
+        self.assertTrue(tab2.channel_b_checkbox.isChecked())
+
+
+class TonDamageLogicTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        _ensure_qapp()
+
+    async def asyncSetUp(self):
+        self.device = _make_device_mock()
+        self.controller = DGLabController(self.device, Mock())
+        self.controller.last_strength = StrengthData(a=0, b=0, a_limit=80, b_limit=50)
+        self.main_window = SimpleNamespace(
+            settings={},
+            controller=self.controller,
+            app_status_online=True,
+            save_settings=Mock(),
+        )
+        self.tab = TonDamageSystemTab(self.main_window)
+        self.tab.enable_damage_checkbox.blockSignals(True)
+        self.tab.enable_damage_checkbox.setChecked(True)
+        self.tab.enable_damage_checkbox.blockSignals(False)
+
+    async def asyncTearDown(self):
+        self.tab._cancel_death_penalty()
+        await self.controller.close()
+
+    async def test_damage_applies_to_selected_channels_with_limit(self):
+        self.tab.channel_a_checkbox.setChecked(True)
+        self.tab.channel_b_checkbox.setChecked(True)
+        self.tab.damage_strength_slider.setValue(100)
+
+        self.tab.accumulate_damage(60)
+        await asyncio.sleep(0.05)
+
+        # A 上限 80 -> 60；B 上限 50 -> 被钳制为 50
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 60)
+        self.device.set_strength.assert_any_await(Channel.B, StrengthOperationType.SET_TO, 50)
+
+    async def test_reduce_damage_paused_during_death_penalty(self):
+        self.tab.death_penalty_strength_slider.setValue(40)
+        self.tab.death_penalty_time_spinbox.setValue(1)
+
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(_s):
+            await real_sleep(0.08)
+
+        with patch("dglab_controller.asyncio.sleep", new=fast_sleep):
+            self.tab.start_death_penalty()
+            await real_sleep(0.02)
+            self.assertTrue(self.tab.death_penalty_active)
+            self.assertEqual(self.tab.damage_progress_bar.value(), 100)
+            # 死亡惩罚期间调用 reduce_damage 不应扣减伤害
+            self.tab.reduce_damage()
+            self.assertEqual(self.tab.damage_progress_bar.value(), 100)
+            await self.tab._death_penalty_task
+            await real_sleep(0.02)
+
+        self.assertEqual(self.tab.damage_progress_bar.value(), 0)
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 40)
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 0)
+
+    async def test_emergency_stop_cancels_death_penalty(self):
+        self.tab.death_penalty_time_spinbox.setValue(10)
+        self.tab.start_death_penalty()
+        await asyncio.sleep(0.02)
+        self.assertTrue(self.tab.death_penalty_active)
+
+        self.tab.on_emergency_stop()
+        await asyncio.sleep(0.02)
+        self.assertFalse(self.tab.death_penalty_active)
+        self.assertEqual(self.tab.damage_progress_bar.value(), 0)
+
+    async def test_ton_websocket_retries_until_stopped(self):
+        client = WebSocketClient("ws://127.0.0.1:1", reconnect_interval=0.01)
+        attempts = 0
+        errors = []
+        client.error_signal.connect(errors.append)
+
+        def fake_connect(_url):
+            nonlocal attempts
+            attempts += 1
+            if attempts >= 2:
+                client.stop()
+            raise OSError("refused")
+
+        with patch("ton_websocket_handler.websockets.connect", side_effect=fake_connect):
+            await client.start_connection()
+
+        self.assertEqual(attempts, 2)
+        # 相同错误只上报一次，避免刷屏
+        self.assertEqual(len(errors), 1)

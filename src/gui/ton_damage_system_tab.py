@@ -2,7 +2,6 @@ from PySide6.QtWidgets import (QWidget, QGroupBox, QFormLayout, QCheckBox, QLabe
                                QProgressBar, QSlider, QSpinBox, QHBoxLayout, QToolTip)
 from PySide6.QtCore import Qt, QTimer, QPoint, QLocale
 import math
-import math
 import asyncio
 import json
 import logging
@@ -15,13 +14,23 @@ from ton_websocket_handler import WebSocketClient
 
 logger = logging.getLogger(__name__)
 
+TON_WEBSOCKET_URL = "ws://localhost:11398"
+
+# _last_sent 的特殊值：发送被丢弃（冷却/禁用），下次必须重发
+_RESEND = -1
+
+
 class TonDamageSystemTab(QWidget):
+    SETTINGS_KEY = 'ton'
+
     def __init__(self, main_window):
         super().__init__()
         self.main_window = main_window
 
         self.layout = QFormLayout(self)
         self.setLayout(self.layout)
+
+        english_locale = QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
 
         # Damage System UI
         self.damage_group = QGroupBox(_("ton_tab.title"))
@@ -35,293 +44,430 @@ class TonDamageSystemTab(QWidget):
         self.damage_info_layout.addWidget(self.enable_damage_checkbox)
 
         # 增加用于显示 DisplayName 的标签
-        self.display_name_label = QLabel(_("ton_tab.user_display_name") + ": " + _("ton_tab.unknown"))  # 默认显示为 "未知"
+        self.user_display_name = None
+        self.display_name_label = QLabel(_("ton_tab.user_display_name") + ": " + _("ton_tab.unknown"))
         self.damage_info_layout.addWidget(self.display_name_label)
 
         # WebSocket Status Label
+        self.websocket_connected = False
         self.websocket_status_label = QLabel(_("ton_tab.websocket_status") + ": " + _("ton_tab.disconnected"))
         self.damage_info_layout.addWidget(self.websocket_status_label)
 
-        # 将水平布局添加到主布局中
         self.damage_layout.addRow(self.damage_info_layout)
+
+        # 作用通道
+        self.channel_layout = QHBoxLayout()
+        self.channel_a_checkbox = QCheckBox("A")
+        self.channel_a_checkbox.setChecked(True)
+        self.channel_b_checkbox = QCheckBox("B")
+        self.channel_b_checkbox.setChecked(False)
+        self.channel_layout.addWidget(self.channel_a_checkbox)
+        self.channel_layout.addWidget(self.channel_b_checkbox)
+        self.channel_layout.addStretch()
+        self.channels_row_label = QLabel(_("ton_tab.channels") + ":")
+        self.damage_layout.addRow(self.channels_row_label, self.channel_layout)
 
         # Damage Progress Bar
         self.damage_progress_bar = QProgressBar()
-        # 强制使用英文区域设置，避免数字显示为繁体中文
-        self.damage_progress_bar.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
+        self.damage_progress_bar.setLocale(english_locale)
         self.damage_progress_bar.setRange(0, 100)
-        self.damage_progress_bar.setValue(0)  # Initial damage is 0%
-        self.damage_layout.addRow(_("ton_tab.accumulated_damage") + ":", self.damage_progress_bar)
+        self.damage_progress_bar.setValue(0)
+        self.accumulated_row_label = QLabel(_("ton_tab.accumulated_damage") + ":")
+        self.damage_layout.addRow(self.accumulated_row_label, self.damage_progress_bar)
 
-        # 统一滑动条的宽度
         slider_max_width = 450
 
-        # 创建横向布局，用于伤害减免滑动条和标签
+        # 每秒伤害减免
         self.damage_reduction_layout = QHBoxLayout()
-        self.damage_reduction_label = QLabel(_("ton_tab.damage_reduction") + ": 2 / 10")  # 默认显示
+        self.damage_reduction_label = QLabel(_("ton_tab.damage_reduction") + ": 2 / 10")
         self.damage_reduction_slider = QSlider(Qt.Horizontal)
-        # 强制使用英文区域设置，避免数字显示为繁体中文
-        self.damage_reduction_slider.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
+        self.damage_reduction_slider.setLocale(english_locale)
         self.damage_reduction_slider.setRange(0, 10)
-        self.damage_reduction_slider.setValue(2)  # Default reduction strength per second
-        self.damage_reduction_slider.setMaximumWidth(slider_max_width)  # 设置滑动条的最大宽度
-        self.damage_reduction_slider.valueChanged.connect(
-            lambda value: self.damage_reduction_label.setText(f"{_('ton_tab.damage_reduction')}: {value} / 10"))
-        self.damage_reduction_slider.valueChanged.connect(
-            lambda: self.show_tooltip(self.damage_reduction_slider))  # 实时显示提示
+        self.damage_reduction_slider.setValue(2)
+        self.damage_reduction_slider.setMaximumWidth(slider_max_width)
         self.damage_reduction_layout.addWidget(self.damage_reduction_label)
         self.damage_reduction_layout.addWidget(self.damage_reduction_slider)
-        self.damage_reduction_layout.setAlignment(Qt.AlignRight)  # 使整个布局靠右对齐
+        self.damage_reduction_layout.setAlignment(Qt.AlignRight)
         self.damage_layout.addRow(self.damage_reduction_layout)
 
-        # 创建横向布局，用于伤害强度滑动条和标签
+        # 伤害对应强度上限
         self.damage_strength_layout = QHBoxLayout()
-        self.damage_strength_label = QLabel(_("ton_tab.damage_strength") + ": 50 / 200")  # 默认显示
+        self.damage_strength_label = QLabel(_("ton_tab.damage_strength") + ": 60 / 200")
         self.damage_strength_slider = QSlider(Qt.Horizontal)
+        self.damage_strength_slider.setLocale(english_locale)
         self.damage_strength_slider.setRange(0, 200)
-        self.damage_strength_slider.setValue(60)  # Default strength multiplier
-        self.damage_strength_slider.setMaximumWidth(slider_max_width)  # 设置滑动条的最大宽度
-        self.damage_strength_slider.valueChanged.connect(
-            lambda value: self.damage_strength_label.setText(f"{_('ton_tab.damage_strength')}: {value} / 200"))
-        self.damage_strength_slider.valueChanged.connect(
-            lambda: self.show_tooltip(self.damage_strength_slider))  # 实时显示提示
+        self.damage_strength_slider.setValue(60)
+        self.damage_strength_slider.setMaximumWidth(slider_max_width)
         self.damage_strength_layout.addWidget(self.damage_strength_label)
         self.damage_strength_layout.addWidget(self.damage_strength_slider)
-        self.damage_strength_layout.setAlignment(Qt.AlignRight)  # 使整个布局靠右对齐
+        self.damage_strength_layout.setAlignment(Qt.AlignRight)
         self.damage_layout.addRow(self.damage_strength_layout)
 
-        # 创建横向布局，用于死亡惩罚强度滑动条和标签
+        # 死亡惩罚强度
         self.death_penalty_strength_layout = QHBoxLayout()
-        self.death_penalty_strength_label = QLabel(_("ton_tab.death_penalty") + ": 30 / 100")  # 默认显示
+        self.death_penalty_strength_label = QLabel(_("ton_tab.death_penalty") + ": 30 / 100")
         self.death_penalty_strength_slider = QSlider(Qt.Horizontal)
-        # 强制使用英文区域设置，避免数字显示为繁体中文
-        self.death_penalty_strength_slider.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
+        self.death_penalty_strength_slider.setLocale(english_locale)
         self.death_penalty_strength_slider.setRange(0, 100)
-        self.death_penalty_strength_slider.setValue(30)  # Default death penalty strength is 100%
-        self.death_penalty_strength_slider.setMaximumWidth(slider_max_width)  # 设置滑动条的最大宽度
-        self.death_penalty_strength_slider.valueChanged.connect(
-            lambda value: self.death_penalty_strength_label.setText(f"{_('ton_tab.death_penalty')}: {value} / 100"))
-        self.death_penalty_strength_slider.valueChanged.connect(
-            lambda: self.show_tooltip(self.death_penalty_strength_slider))  # 实时显示提示
+        self.death_penalty_strength_slider.setValue(30)
+        self.death_penalty_strength_slider.setMaximumWidth(slider_max_width)
         self.death_penalty_strength_layout.addWidget(self.death_penalty_strength_label)
         self.death_penalty_strength_layout.addWidget(self.death_penalty_strength_slider)
-        self.death_penalty_strength_layout.setAlignment(Qt.AlignRight)  # 使整个布局靠右对齐
+        self.death_penalty_strength_layout.setAlignment(Qt.AlignRight)
         self.damage_layout.addRow(self.death_penalty_strength_layout)
 
         # 死亡惩罚持续时间
         self.death_penalty_time_spinbox = QSpinBox()
-        # 强制使用英文区域设置，避免数字显示为繁体中文
-        self.death_penalty_time_spinbox.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
+        self.death_penalty_time_spinbox.setLocale(english_locale)
         self.death_penalty_time_spinbox.setRange(0, 60)
-        self.death_penalty_time_spinbox.setValue(5)  # Default penalty time is 10 seconds
-        self.damage_layout.addRow(_("ton_tab.death_penalty_time") + ":", self.death_penalty_time_spinbox)
+        self.death_penalty_time_spinbox.setValue(5)
+        self.penalty_time_row_label = QLabel(_("ton_tab.death_penalty_time") + ":")
+        self.damage_layout.addRow(self.penalty_time_row_label, self.death_penalty_time_spinbox)
+
         self.damage_group.setLayout(self.damage_layout)
         self.layout.addRow(self.damage_group)
+
+        # 恢复设置后再连接信号，避免恢复过程触发保存
+        self.restore_persisted_settings()
+        self._update_slider_labels()
+
+        for slider in (self.damage_reduction_slider, self.damage_strength_slider, self.death_penalty_strength_slider):
+            slider.valueChanged.connect(self._update_slider_labels)
+            slider.valueChanged.connect(lambda _value, s=slider: self.show_tooltip(s))
+        self.damage_strength_slider.valueChanged.connect(self._apply_damage_strength)
+        self.channel_a_checkbox.toggled.connect(lambda checked: self._on_channel_toggled(Channel.A, checked))
+        self.channel_b_checkbox.toggled.connect(lambda checked: self._on_channel_toggled(Channel.B, checked))
+
+        self._persist_timer = QTimer(self)
+        self._persist_timer.setSingleShot(True)
+        self._persist_timer.setInterval(500)
+        self._persist_timer.timeout.connect(self.persist_settings)
+        for slider in (self.damage_reduction_slider, self.damage_strength_slider, self.death_penalty_strength_slider):
+            slider.valueChanged.connect(self._schedule_persist)
+        self.death_penalty_time_spinbox.valueChanged.connect(self._schedule_persist)
+        self.channel_a_checkbox.toggled.connect(self._schedule_persist)
+        self.channel_b_checkbox.toggled.connect(self._schedule_persist)
 
         # Main Timer for Damage Reduction
         self.damage_timer = QTimer(self)
         self.damage_timer.timeout.connect(self.reduce_damage)
 
-        # WebSocket Client (Initialized as None)
         self.websocket_client = None
+        self._websocket_task = None
+        self._death_penalty_task = None
+        # 每个通道最近一次由 ToN 下发的强度；None 表示 ToN 尚未接管该通道
+        self._last_sent = {Channel.A: None, Channel.B: None}
+
+    # ==================== 设置持久化 ====================
+
+    def restore_persisted_settings(self):
+        try:
+            saved = self.main_window.settings.get(self.SETTINGS_KEY)
+        except AttributeError:
+            return
+        if not isinstance(saved, dict):
+            return
+
+        def restore_int(widget, key):
+            value = saved.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                widget.setValue(max(widget.minimum(), min(widget.maximum(), int(value))))
+
+        restore_int(self.damage_reduction_slider, 'damage_reduction')
+        restore_int(self.damage_strength_slider, 'damage_strength')
+        restore_int(self.death_penalty_strength_slider, 'death_penalty_strength')
+        restore_int(self.death_penalty_time_spinbox, 'death_penalty_time')
+        for key, checkbox in (('channel_a', self.channel_a_checkbox), ('channel_b', self.channel_b_checkbox)):
+            if isinstance(saved.get(key), bool):
+                checkbox.setChecked(saved[key])
+
+    def _schedule_persist(self, *_args):
+        self._persist_timer.start()
+
+    def persist_settings(self):
+        try:
+            self.main_window.settings[self.SETTINGS_KEY] = {
+                'damage_reduction': self.damage_reduction_slider.value(),
+                'damage_strength': self.damage_strength_slider.value(),
+                'death_penalty_strength': self.death_penalty_strength_slider.value(),
+                'death_penalty_time': self.death_penalty_time_spinbox.value(),
+                'channel_a': self.channel_a_checkbox.isChecked(),
+                'channel_b': self.channel_b_checkbox.isChecked(),
+            }
+            if hasattr(self.main_window, 'save_settings'):
+                self.main_window.save_settings()
+        except Exception as e:
+            logger.error(f"保存 ToN 设置失败: {e}")
+
+    # ==================== UI 辅助 ====================
+
+    def _update_slider_labels(self, *_args):
+        self.damage_reduction_label.setText(
+            f"{_('ton_tab.damage_reduction')}: {self.damage_reduction_slider.value()} / 10")
+        self.damage_strength_label.setText(
+            f"{_('ton_tab.damage_strength')}: {self.damage_strength_slider.value()} / 200")
+        self.death_penalty_strength_label.setText(
+            f"{_('ton_tab.death_penalty')}: {self.death_penalty_strength_slider.value()} / 100")
 
     def show_tooltip(self, slider):
         """显示滑动条当前值的工具提示在滑块上方"""
         value = slider.value()
-
-        # 获取滑块的位置
-        slider_min = slider.minimum()
-        slider_max = slider.maximum()
-        slider_range = slider_max - slider_min
-        slider_length = slider.width()  # 滑条的总长度
-
-        # 计算滑块的位置
-        slider_pos = (value - slider_min) / slider_range * slider_length
-
-        # 滑块的位置转换为全局坐标，并计算显示位置
+        slider_range = slider.maximum() - slider.minimum()
+        if slider_range <= 0:
+            return
+        slider_pos = (value - slider.minimum()) / slider_range * slider.width()
         global_pos = slider.mapToGlobal(slider.rect().topLeft())
-        tooltip_x = global_pos.x() + slider_pos - 15  # 调整 tooltip 水平位置，使其居中
-        tooltip_y = global_pos.y() - 40  # 调整 tooltip 垂直位置，使其显示在滑块上方
+        QToolTip.showText(QPoint(int(global_pos.x() + slider_pos - 15), global_pos.y() - 40), f"{value}", slider)
 
-        # 显示提示框
-        QToolTip.showText(QPoint(tooltip_x, tooltip_y), f"{value}", slider)
+    # ==================== 强度下发 ====================
+
+    def target_channels(self):
+        channels = []
+        if self.channel_a_checkbox.isChecked():
+            channels.append(Channel.A)
+        if self.channel_b_checkbox.isChecked():
+            channels.append(Channel.B)
+        return channels
+
+    def _active_controller(self):
+        """返回可以接收 ToN 命令的控制器，不满足条件时返回 None"""
+        controller = getattr(self.main_window, 'controller', None)
+        if controller is None or not getattr(self.main_window, 'app_status_online', False):
+            return None
+        if not controller.last_strength or getattr(controller, 'emergency_active', False):
+            return None
+        if not controller.enable_ton_commands:
+            # 游戏联动被禁用：放弃接管，重新启用后按当前伤害重新下发
+            for channel in self._last_sent:
+                if self._last_sent[channel] is not None:
+                    self._last_sent[channel] = _RESEND
+            return None
+        return controller
+
+    @property
+    def death_penalty_active(self):
+        return self._death_penalty_task is not None and not self._death_penalty_task.done()
+
+    def damage_to_strength(self, damage_percent, channel_limit):
+        """把累计伤害百分比换算成通道强度，不超过设备上限"""
+        strength = math.floor(0.01 * damage_percent * self.damage_strength_slider.value())
+        return max(0, min(strength, channel_limit))
+
+    def _apply_damage_strength(self, *_args):
+        """按当前累计伤害设置所选通道强度；只在目标值变化时下发，避免每秒覆盖其他来源"""
+        if not self.enable_damage_checkbox.isChecked() or self.death_penalty_active:
+            return
+        controller = self._active_controller()
+        if controller is None or controller.fire_mode_active:
+            return
+        damage = self.damage_progress_bar.value()
+        for channel in self.target_channels():
+            limit = controller.channel_limit(channel)
+            if limit is None:
+                continue
+            target = self.damage_to_strength(damage, limit)
+            last = self._last_sent[channel]
+            if last == target:
+                continue
+            if last is None and target == 0:
+                continue  # 尚未受伤，不接管通道，避免把其他来源设置的强度清零
+            self._send_strength(controller, channel, target)
+
+    def _send_strength(self, controller, channel, target):
+        self._last_sent[channel] = target
+
+        async def send():
+            ok = await controller.add_command(
+                CommandType.TON_COMMAND, channel, StrengthOperationType.SET_TO, target,
+                f"ton_damage_{channel.name}")
+            if ok is False and self._last_sent.get(channel) == target:
+                self._last_sent[channel] = _RESEND
+
+        asyncio.ensure_future(send())
+
+    def _on_channel_toggled(self, channel, checked):
+        if checked:
+            self._apply_damage_strength()
+            return
+        # 取消勾选：若 ToN 已把该通道拉高，则归零后释放
+        controller = self._active_controller()
+        if controller is not None and self._last_sent[channel] not in (None, 0):
+            self._send_strength(controller, channel, 0)
+        self._last_sent[channel] = None
+
+    # ==================== 伤害系统 ====================
 
     def toggle_damage_system(self, enabled):
         """Enable or disable the damage system, including WebSocket connection."""
         if enabled:
             logger.info("Enabling damage system and starting WebSocket connection.")
-            # Start WebSocket connection and damage timer
-            self.websocket_client = WebSocketClient("ws://localhost:11398")
+            self.websocket_client = WebSocketClient(TON_WEBSOCKET_URL)
             self.websocket_client.status_update_signal.connect(self.handle_websocket_status_update)
             self.websocket_client.message_received.connect(self.handle_websocket_message)
             self.websocket_client.error_signal.connect(self.handle_websocket_error)
-            loop = asyncio.get_event_loop()
-            asyncio.run_coroutine_threadsafe(self.websocket_client.start_connection(), loop)
+            self._websocket_task = asyncio.ensure_future(self.websocket_client.start_connection())
             self.damage_timer.start(1000)  # Reduce damage every second
         else:
             logger.info("Disabling damage system and closing WebSocket connection.")
-            # Stop WebSocket connection and damage timer
             if self.websocket_client:
-                loop = asyncio.get_event_loop()
-                asyncio.run_coroutine_threadsafe(self.websocket_client.close(), loop)
+                self.websocket_client.stop()
                 self.websocket_client = None
+            if self._websocket_task:
+                self._websocket_task.cancel()
+                self._websocket_task = None
             self.damage_timer.stop()
-            self.reset_damage()
+            self._cancel_death_penalty()
+            self.reset_damage(force=True)
+            self._last_sent = {Channel.A: None, Channel.B: None}
+            self.websocket_connected = False
             self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + _("ton_tab.disconnected"))
             self.websocket_status_label.setStyleSheet("color: red;")
 
     def reduce_damage(self):
-        """Reduce the accumulated damage based on the set reduction strength every second."""
+        """每秒按设定值衰减累计伤害，并同步强度"""
+        if self.death_penalty_active:
+            return
         reduction_strength = self.damage_reduction_slider.value()
         current_value = self.damage_progress_bar.value()
-        new_value = max(0, current_value - reduction_strength)  # Ensure damage does not go below 0%
-        new_strength = math.floor(0.01 * new_value * self.damage_strength_slider.value())
-        self.damage_progress_bar.setValue(new_value)
-        if current_value > 0:
+        new_value = max(0, current_value - reduction_strength)
+        if new_value != current_value:
+            self.damage_progress_bar.setValue(new_value)
             logger.info(f"Damage reduced by {reduction_strength}%. Current damage: {new_value}%")
-        if self.main_window.app_status_online and self.main_window.controller.last_strength and self.main_window.controller.last_strength.a != new_value and not self.main_window.controller.fire_mode_active:
-            asyncio.create_task(self.main_window.controller.add_command(
-                CommandType.TON_COMMAND,
-                Channel.A,
-                StrengthOperationType.SET_TO,
-                new_strength,
-                "ton_damage_reduction"
-            ))
+        self._apply_damage_strength()
 
     def handle_websocket_message(self, message):
         """Handle incoming WebSocket messages and update status or damage accordingly."""
-        logger.info(f"Received WebSocket message: {message}")
+        logger.debug(f"Received WebSocket message: {message}")
 
-        # 如果消息是字符串类型，尝试解析为 JSON
         if isinstance(message, str):
             try:
                 message = json.loads(message)
             except json.JSONDecodeError:
                 logger.error("Received message is not valid JSON format.")
                 return
+        if not isinstance(message, dict):
+            return
 
-        # 处理不同类型的消息
-        if message.get("Type") == "DAMAGED":
-            damage_value = message.get("Value", 0)  # 确保获取大小写正确的 "Value"
-            self.accumulate_damage(damage_value)
-        elif message.get("Type") == "SAVED":
-            self.reset_damage()
-            logger.info("存档更新，重置强度")
-        elif message.get("Type") == "ALIVE":
-            is_alive = message.get("Value", 0)
-            if not is_alive:
-                asyncio.create_task(self.trigger_death_penalty())
-                logger.info("已死亡，触发死亡惩罚")
-        elif message.get("Type") == "STATS":
+        message_type = message.get("Type")
+        if message_type == "DAMAGED":
+            damage_value = message.get("Value", 0)
+            if isinstance(damage_value, (int, float)) and not isinstance(damage_value, bool):
+                self.accumulate_damage(int(damage_value))
+        elif message_type == "SAVED":
+            if not self.death_penalty_active:
+                self.reset_damage()
+                logger.info("存档更新，重置强度")
+        elif message_type == "ALIVE":
+            if not message.get("Value", True):
+                self.start_death_penalty()
+        elif message_type in ("STATS", "CONNECTED"):
             if message.get("DisplayName"):
-                user_display_name = message.get("DisplayName")
-                self.display_name_label.setText(_("ton_tab.user_display_name") + f": {user_display_name}")
-        elif message.get("Type") == "CONNECTED":
-            if message.get("DisplayName"):
-                user_display_name = message.get("DisplayName")
-                self.display_name_label.setText(_("ton_tab.user_display_name") + f": {user_display_name}")
+                self.user_display_name = message.get("DisplayName")
+                self.display_name_label.setText(_("ton_tab.user_display_name") + f": {self.user_display_name}")
 
     def handle_websocket_status_update(self, status):
         """Update WebSocket status label based on connection status."""
         logger.info(f"WebSocket status updated: {status}")
-        # Log the exact value of the status for better debugging
         if status.lower() == "connected":
+            self.websocket_connected = True
             self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + _("ton_tab.connected"))
             self.websocket_status_label.setStyleSheet("color: green;")
         elif status.lower() == "disconnected":
-            self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + _("ton_tab.disconnected"))
+            self.websocket_connected = False
+            text = _("ton_tab.reconnecting") if self.enable_damage_checkbox.isChecked() else _("ton_tab.disconnected")
+            self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + text)
             self.websocket_status_label.setStyleSheet("color: red;")
         else:
             logger.warning(f"Unexpected WebSocket status: {status}")
-            self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + _("ton_tab.error") + f" - {status}")
-            self.websocket_status_label.setStyleSheet("color: orange;")
 
     def handle_websocket_error(self, error_message):
-        """Handle WebSocket errors by displaying an error message."""
-        logger.error(f"WebSocket error: {error_message}")
-        self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + _("ton_tab.error") + f" - {error_message}")
+        """连接失败时显示错误；客户端会自动重试"""
+        logger.warning(f"ToN WebSocket: {error_message}（将自动重试）")
+        self.websocket_connected = False
+        self.websocket_status_label.setText(
+            _("ton_tab.websocket_status") + ": " + _("ton_tab.reconnecting"))
+        self.websocket_status_label.setToolTip(error_message)
         self.websocket_status_label.setStyleSheet("color: orange;")
 
     def accumulate_damage(self, value):
-        """Accumulate damage based on incoming value."""
+        """累计伤害并立即同步强度"""
+        if value <= 0 or self.death_penalty_active:
+            return
         current_value = self.damage_progress_bar.value()
-        new_value = min(100, current_value + value)  # Cap damage at 100%
+        new_value = min(100, current_value + value)
         self.damage_progress_bar.setValue(new_value)
         logger.info(f"Accumulated damage by {value}%. Current damage: {new_value}%")
+        self._apply_damage_strength()
 
-    def reset_damage(self):
-        """Reset the damage accumulation."""
+    def reset_damage(self, force=False):
+        """清零累计伤害；ToN 已接管的通道会被归零"""
         logger.info("Resetting damage accumulation.")
         self.damage_progress_bar.setValue(0)
-        if self.main_window.app_status_online and self.main_window.controller:
-            asyncio.create_task(self.main_window.controller.add_command(
-                CommandType.TON_COMMAND,
-                Channel.A,
-                StrengthOperationType.SET_TO,
-                0,
-                "ton_damage_reset"
-            ))
-            asyncio.create_task(self.main_window.controller.strength_fire_mode(False, Channel.A, self.death_penalty_strength_slider.value(), self.main_window.controller.last_strength)) #可能遗漏
+        controller = self._active_controller()
+        if controller is None:
+            return
+        for channel in (Channel.A, Channel.B):
+            last = self._last_sent[channel]
+            if last in (None, 0):
+                continue
+            if force or channel in self.target_channels():
+                self._send_strength(controller, channel, 0)
+
+    # ==================== 死亡惩罚 ====================
+
+    def start_death_penalty(self):
+        if self.death_penalty_active:
+            logger.debug("死亡惩罚进行中，忽略重复的死亡事件")
+            return
+        self._death_penalty_task = asyncio.ensure_future(self.trigger_death_penalty())
 
     async def trigger_death_penalty(self):
-        """Trigger death penalty by setting damage to 100% and applying penalty."""
-        penalty_strength = self.death_penalty_strength_slider.value()  # 获取惩罚强度
-        penalty_time = self.death_penalty_time_spinbox.value()  # 获取惩罚持续时间
-        logger.warning(f"Death penalty triggered: Strength={penalty_strength}, Time={penalty_time}s")
-        self.damage_progress_bar.setValue(100)  # 将伤害设置为 100%
-        
-        # 使用控制器的统一接口处理死亡惩罚
-        if self.main_window.controller and self.main_window.app_status_online:
-            await self.main_window.controller.handle_ton_death(penalty_strength, penalty_time)
+        """死亡惩罚：所选通道设为惩罚强度，持续指定时间后清零伤害与强度"""
+        penalty_strength = self.death_penalty_strength_slider.value()
+        penalty_time = self.death_penalty_time_spinbox.value()
+        channels = self.target_channels()
+        logger.warning(f"Death penalty triggered: Strength={penalty_strength}, Time={penalty_time}s, "
+                       f"Channels={[c.name for c in channels]}")
+        self.damage_progress_bar.setValue(100)
 
-    def update_damage(self, damage_value):
-        """Update the damage value and progress bar."""
-        if damage_value > 0 and self.enable_damage_checkbox.isChecked():
-            # 当前伤害进度
-            current_value = self.damage_progress_bar.value()
-            # 根据伤害倍率计算实际增加的伤害值
-            actual_damage = damage_value * self.damage_multiplier_slider.value()
-            # 计算新的伤害进度
-            new_value = min(current_value + actual_damage, 100)
-            # 更新伤害进度条
-            self.damage_progress_bar.setValue(int(new_value))
-            logger.info(f"收到伤害 {damage_value}，伤害倍率 {self.damage_multiplier_slider.value()}，实际伤害 {actual_damage}")
-            
-            # 如果控制器初始化且设备在线，发送伤害命令
-            if self.main_window.app_status_online and self.main_window.controller:
-                # 获取伤害强度上限
-                max_strength = self.damage_strength_slider.value()
-                # 计算实际应用的强度值
-                applied_strength = int((new_value / 100) * max_strength)
-                # 创建伤害处理任务
-                asyncio.create_task(
-                    self.main_window.controller.handle_ton_damage(
-                        actual_damage, 
-                        self.damage_multiplier_slider.value()
-                    )
-                )
+        controller = self._active_controller()
+        try:
+            if controller is not None and channels:
+                for channel in channels:
+                    self._last_sent[channel] = penalty_strength
+                await controller.handle_ton_death(
+                    penalty_strength, penalty_time, channels=channels, restore_strength=0)
+                for channel in channels:
+                    self._last_sent[channel] = 0
+            else:
+                await asyncio.sleep(penalty_time)
+        finally:
+            self.damage_progress_bar.setValue(0)
+
+    def _cancel_death_penalty(self):
+        if self.death_penalty_active:
+            self._death_penalty_task.cancel()
+        self._death_penalty_task = None
+
+    def on_emergency_stop(self):
+        """急停：取消死亡惩罚、清零伤害并放弃对通道的接管（不再发送任何命令）"""
+        self._cancel_death_penalty()
+        self.damage_progress_bar.setValue(0)
+        self._last_sent = {Channel.A: None, Channel.B: None}
 
     def update_ui_texts(self):
         """更新UI上的所有文本为当前语言"""
-        # 更新分组框标题
         self.damage_group.setTitle(_("ton_tab.title"))
-        
-        # 更新复选框和标签文本
         self.enable_damage_checkbox.setText(_("ton_tab.enable"))
-        self.display_name_label.setText(_("ton_tab.user_display_name") + ": " + _("ton_tab.unknown"))
-        
-        # 更新WebSocket状态标签
-        if self.websocket_client and hasattr(self.websocket_client, 'websocket') and self.websocket_client.websocket:
+        name = self.user_display_name or _("ton_tab.unknown")
+        self.display_name_label.setText(_("ton_tab.user_display_name") + f": {name}")
+
+        if self.websocket_connected:
             self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + _("ton_tab.connected"))
         else:
             self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + _("ton_tab.disconnected"))
-        
-        # 更新滑动条标签
-        self.damage_layout.itemAt(1, QFormLayout.LabelRole).widget().setText(_("ton_tab.accumulated_damage") + ":")
-        self.damage_reduction_label.setText(_("ton_tab.damage_reduction") + f": {self.damage_reduction_slider.value()} / 10")
-        self.damage_strength_label.setText(_("ton_tab.damage_strength") + f": {self.damage_strength_slider.value()} / 200")
-        self.death_penalty_strength_label.setText(_("ton_tab.death_penalty") + f": {self.death_penalty_strength_slider.value()} / 100")
-        
-        # 更新死亡惩罚持续时间标签
-        self.damage_layout.itemAt(5, QFormLayout.LabelRole).widget().setText(_("ton_tab.death_penalty_time") + ":")
 
+        self.channels_row_label.setText(_("ton_tab.channels") + ":")
+        self.accumulated_row_label.setText(_("ton_tab.accumulated_damage") + ":")
+        self.penalty_time_row_label.setText(_("ton_tab.death_penalty_time") + ":")
+        self._update_slider_labels()
