@@ -34,6 +34,7 @@ network_tab:
   status: "状态"
   online: "在线"
   offline: "未连接，请点击连接后扫描二维码"
+  offline_bluetooth: "未连接，请在下方连接蓝牙设备"
   start: "启动"
   remote_address: "远程地址"
   enable_remote: "开启异地模式"
@@ -71,7 +72,7 @@ bluetooth:
   limit_need_connection: "请先连接设备再写入上限"
   limit_applied: "已写入强度上限：A {a} / B {b}"
   limit_failed: "写入上限失败：{error}"
-  hint: "先在主机上开启蓝牙，再点击扫描；连接成功后点击左侧「连接」即可开始控制。"
+  hint: "先在主机上开启蓝牙，扫描并点击「连接设备」后将自动启动 OSC 控制。"
 
 controller_tab:
   title: "控制器设置"
@@ -136,6 +137,12 @@ osc_tab:
   channel_range_b: "B通道范围"
   min_value: "最小"
   max_value: "最大"
+  curve: "映射曲线"
+  curve_linear: "线性"
+  curve_ease_in: "缓升（平方）"
+  curve_ease_out: "灵敏（开方）"
+  curve_threshold: "阈值开关"
+  deadzone: "死区"
 
 sps_tab:
   title: "SPS联动"

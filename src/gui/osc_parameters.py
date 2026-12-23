@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
                                QLineEdit, QCheckBox, QLabel, QListWidget, QListWidgetItem, QAbstractItemView, QSlider)
 from PySide6.QtCore import Qt, Signal, QLocale
 import logging
@@ -53,7 +53,9 @@ class OSCParametersTab(QWidget):
             'mapping_ranges': {
                 'A': {'min': 0, 'max': 100},
                 'B': {'min': 0, 'max': 100}
-            }
+            },
+            'deadzone': 0,
+            'curve': 'linear',
         }
         self.addresses.append(new_address)
         
@@ -127,7 +129,9 @@ class OSCParametersTab(QWidget):
                 new_addresses.append({
                     'address': address,
                     'channels': channels,
-                    'mapping_ranges': mapping_ranges
+                    'mapping_ranges': mapping_ranges,
+                    'deadzone': widget.get_deadzone_value(),
+                    'curve': widget.get_curve_value(),
                 })
         
         # 更新数据模型
@@ -224,6 +228,9 @@ class OSCParametersTab(QWidget):
                     b_range = mapping_ranges['B']
                     widget.set_b_min_value(b_range['min'])
                     widget.set_b_max_value(b_range['max'])
+
+            widget.set_deadzone_value(address_data.get('deadzone', 0))
+            widget.set_curve_value(address_data.get('curve', 'linear'))
             
             # 连接信号
             widget.addressChanged.connect(self.on_address_changed)
@@ -352,6 +359,36 @@ class OSCAddressWidget(QWidget):
         self.b_range_row.addWidget(self.b_max_value_label)
         
         self.b_range_row.addStretch()
+
+        # 映射曲线与死区行（任一通道启用时显示）
+        self.curve_row = QHBoxLayout()
+        self.layout.addLayout(self.curve_row)
+
+        self.curve_label = QLabel(_("osc_tab.curve") + ":")
+        self.curve_row.addWidget(self.curve_label)
+
+        self.curve_combo = QComboBox()
+        self.curve_combo.addItem(_("osc_tab.curve_linear"), "linear")
+        self.curve_combo.addItem(_("osc_tab.curve_ease_in"), "ease_in")
+        self.curve_combo.addItem(_("osc_tab.curve_ease_out"), "ease_out")
+        self.curve_combo.addItem(_("osc_tab.curve_threshold"), "threshold")
+        self.curve_row.addWidget(self.curve_combo)
+
+        self.curve_row.addSpacing(10)
+
+        self.deadzone_label = QLabel(_("osc_tab.deadzone") + ":")
+        self.curve_row.addWidget(self.deadzone_label)
+
+        self.deadzone_slider = QSlider(Qt.Horizontal)
+        self.deadzone_slider.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
+        self.deadzone_slider.setRange(0, 50)
+        self.deadzone_slider.setValue(0)
+        self.deadzone_slider.setFixedWidth(120)
+        self.curve_row.addWidget(self.deadzone_slider)
+
+        self.deadzone_value_label = QLabel("0%")
+        self.curve_row.addWidget(self.deadzone_value_label)
+        self.curve_row.addStretch()
         
         # 连接信号
         self.address_edit.textChanged.connect(self.addressChanged)
@@ -362,6 +399,8 @@ class OSCAddressWidget(QWidget):
         self.a_max_slider.valueChanged.connect(self.on_a_max_changed)
         self.b_min_slider.valueChanged.connect(self.on_b_min_changed)
         self.b_max_slider.valueChanged.connect(self.on_b_max_changed)
+        self.curve_combo.currentIndexChanged.connect(self.on_curve_changed)
+        self.deadzone_slider.valueChanged.connect(self.on_deadzone_changed)
         
         # 初始状态更新
         self.update_range_visibility()
@@ -388,6 +427,14 @@ class OSCAddressWidget(QWidget):
         self.b_min_value_label.setVisible(is_b_visible)
         self.b_max_slider.setVisible(is_b_visible)
         self.b_max_value_label.setVisible(is_b_visible)
+
+        # 曲线与死区控件可见性（任一通道启用时显示）
+        any_channel = is_a_visible or is_b_visible
+        self.curve_label.setVisible(any_channel)
+        self.curve_combo.setVisible(any_channel)
+        self.deadzone_label.setVisible(any_channel)
+        self.deadzone_slider.setVisible(any_channel)
+        self.deadzone_value_label.setVisible(any_channel)
         
         # 强制更新布局
         if hasattr(self.layout, 'invalidate') and hasattr(self.layout, 'activate'):
@@ -466,6 +513,31 @@ class OSCAddressWidget(QWidget):
         
         self.mapRangeChanged.emit()
     
+    def on_curve_changed(self, _index):
+        self.mapRangeChanged.emit()
+
+    def on_deadzone_changed(self, value):
+        self.deadzone_value_label.setText(f"{value}%")
+        self.mapRangeChanged.emit()
+
+    def get_deadzone_value(self):
+        return self.deadzone_slider.value()
+
+    def set_deadzone_value(self, value):
+        try:
+            clamped = max(0, min(50, int(value)))
+        except (TypeError, ValueError):
+            clamped = 0
+        self.deadzone_slider.setValue(clamped)
+        self.deadzone_value_label.setText(f"{clamped}%")
+
+    def get_curve_value(self):
+        return self.curve_combo.currentData() or "linear"
+
+    def set_curve_value(self, curve):
+        idx = self.curve_combo.findData(curve)
+        self.curve_combo.setCurrentIndex(idx if idx >= 0 else 0)
+
     def get_a_min_value(self):
         """获取A通道最小值"""
         return self.a_min_slider.value()
@@ -515,3 +587,10 @@ class OSCAddressWidget(QWidget):
         self.a_max_value_label.setText(f"{_('osc_tab.max_value')}:{a_max_value}%")
         self.b_min_value_label.setText(f"{_('osc_tab.min_value')}:{b_min_value}%")
         self.b_max_value_label.setText(f"{_('osc_tab.max_value')}:{b_max_value}%")
+
+        self.curve_label.setText(_("osc_tab.curve") + ":")
+        self.curve_combo.setItemText(0, _("osc_tab.curve_linear"))
+        self.curve_combo.setItemText(1, _("osc_tab.curve_ease_in"))
+        self.curve_combo.setItemText(2, _("osc_tab.curve_ease_out"))
+        self.curve_combo.setItemText(3, _("osc_tab.curve_threshold"))
+        self.deadzone_label.setText(_("osc_tab.deadzone") + ":")

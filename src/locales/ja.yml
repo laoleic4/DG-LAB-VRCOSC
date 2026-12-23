@@ -34,6 +34,7 @@ network_tab:
   status: "状態"
   online: "オンライン"
   offline: "オフライン、接続後にQRコードをスキャンしてください"
+  offline_bluetooth: "オフライン、下のパネルから Bluetooth デバイスを接続してください"
   start: "開始"
   remote_address: "リモートアドレス"
   enable_remote: "遠隔モードを開始する"
@@ -71,7 +72,7 @@ bluetooth:
   limit_need_connection: "先にデバイスへ接続してください"
   limit_applied: "強度上限を書き込みました：A {a} / B {b}"
   limit_failed: "上限の書き込みに失敗：{error}"
-  hint: "本体の Bluetooth を有効にしてからスキャンしてください。接続後、左側の「接続」を押すと制御が始まります。"
+  hint: "本体の Bluetooth を有効にしてスキャン・接続すると、OSC 制御が自動的に開始されます。"
 
 controller_tab:
   title: "コントローラー設定"
@@ -136,6 +137,12 @@ osc_tab:
   channel_range_b: "チャンネルBの範囲"
   min_value: "最小"
   max_value: "最大"
+  curve: "カーブ"
+  curve_linear: "線形"
+  curve_ease_in: "緩やか（2乗）"
+  curve_ease_out: "高感度（平方根）"
+  curve_threshold: "しきい値スイッチ"
+  deadzone: "デッドゾーン"
 
 sps_tab:
   title: "SPS連動"

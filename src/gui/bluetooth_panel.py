@@ -69,7 +69,10 @@ class BluetoothPanel(QGroupBox):
 
         action_row = QHBoxLayout()
         self.connect_button = QPushButton(str(_("bluetooth.connect")))
-        self.connect_button.setStyleSheet("background-color: green; color: white;")
+        self.connect_button.setStyleSheet(
+            "QPushButton { background-color: green; color: white; }"
+            "QPushButton:disabled { background-color: #cccccc; color: #666666; }"
+        )
         self.connect_button.clicked.connect(self.connect_device)
         action_row.addWidget(self.connect_button)
 

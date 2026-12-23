@@ -34,6 +34,7 @@ network_tab:
   status: "Status"
   online: "Online"
   offline: "Offline, scan QR code after connecting"
+  offline_bluetooth: "Offline, connect your Bluetooth device below"
   start: "Start"
   remote_address: "Remote Address"
   enable_remote: "Remote Mode"
@@ -71,7 +72,7 @@ bluetooth:
   limit_need_connection: "Connect a device before applying limits"
   limit_applied: "Strength limits applied: A {a} / B {b}"
   limit_failed: "Failed to apply limits: {error}"
-  hint: "Enable Bluetooth on the device, then scan. After connecting, press Connect on the left to start controlling."
+  hint: "Enable Bluetooth on the device, scan and click Connect — OSC control will start automatically."
 
 controller_tab:
   title: "Controller Settings"
@@ -136,6 +137,12 @@ osc_tab:
   channel_range_b: "Channel B Range"
   min_value: "Min"
   max_value: "Max"
+  curve: "Curve"
+  curve_linear: "Linear"
+  curve_ease_in: "Ease-In (Squared)"
+  curve_ease_out: "Sensitive (Sqrt)"
+  curve_threshold: "Threshold Switch"
+  deadzone: "Deadzone"
 
 sps_tab:
   title: "SPS Integration"

@@ -80,6 +80,21 @@ class OSCParametersTests(unittest.TestCase):
         self.assertEqual([entry['address'] for entry in tab.addresses], ['/first', '/last'])
         self.assertEqual(self.read_saved_addresses(), tab.addresses)
 
+    def test_deadzone_and_curve_persist_and_reload(self):
+        tab = self.create_tab()
+        widget = tab.address_list_widget.itemWidget(tab.address_list_widget.item(0))
+        widget.set_deadzone_value(20)
+        widget.set_curve_value('ease_in')
+
+        saved = self.read_saved_addresses()
+        self.assertEqual(saved[0]['deadzone'], 20)
+        self.assertEqual(saved[0]['curve'], 'ease_in')
+
+        reloaded = self.create_tab()
+        reloaded_widget = reloaded.address_list_widget.itemWidget(reloaded.address_list_widget.item(0))
+        self.assertEqual(reloaded_widget.get_deadzone_value(), 20)
+        self.assertEqual(reloaded_widget.get_curve_value(), 'ease_in')
+
 
 if __name__ == '__main__':
     unittest.main()

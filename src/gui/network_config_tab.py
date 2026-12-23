@@ -535,11 +535,18 @@ class NetworkConfigTab(QWidget):
         self._update_start_button()
         self.refresh_osc_status()
 
+    def _offline_status_text(self) -> str:
+        if self._current_mode() == 'bluetooth':
+            return str(_("network_tab.offline_bluetooth"))
+        return str(_("network_tab.offline"))
+
     def _update_mode_visibility(self):
         """蓝牙模式下隐藏 WebSocket 专属控件，WebSocket 模式下隐藏蓝牙面板"""
         bluetooth_mode = self._current_mode() == 'bluetooth'
         self.bluetooth_panel.setVisible(bluetooth_mode)
         self.qrcode_label.setVisible(not bluetooth_mode)
+        # 蓝牙模式下由下方「连接设备」一步启动 OSC 与控制器，不再显示重复的绿色连接按钮
+        self.start_button.setVisible(not bluetooth_mode)
 
         websocket_rows = (
             self.ip_combobox,
@@ -550,8 +557,10 @@ class NetworkConfigTab(QWidget):
             self._set_form_row_visible(field, not bluetooth_mode)
 
         if bluetooth_mode:
-            # 蓝牙模式下 ndns 二维码区域没有意义，清空提示
+            # 蓝牙模式下二维码区域没有意义，清空提示
             self.qrcode_label.clear()
+        if not getattr(self.main_window, 'app_status_online', False):
+            self.connection_status_label.setText(self._offline_status_text())
 
     def _set_form_row_visible(self, field, visible: bool):
         """隐藏/显示 QFormLayout 中的一整行（Qt 6.4+ 提供 setRowVisible）"""
@@ -786,14 +795,20 @@ class NetworkConfigTab(QWidget):
         )
 
     async def _on_bluetooth_client_ready(self, client):
-        """面板连接成功后唤醒蓝牙模式的等待循环"""
+        """面板连接成功后自动启动 OSC/控制器服务，或唤醒蓝牙模式的等待循环"""
         event = getattr(self, '_bluetooth_connected_event', None)
         if event is not None:
             event.set()
+        if self._current_mode() == 'bluetooth' and not self._server_is_busy():
+            logger.info("蓝牙设备已连接，自动启动 OSC 服务与控制器")
+            self.start_server()
 
     async def _on_bluetooth_client_lost(self):
-        """面板断开后蓝牙模式会自动从 is_connected 感知，这里只同步 UI 状态"""
+        """用户手动断开蓝牙：停止蓝牙控制循环并释放 OSC 服务，以便重新切换连接方式"""
         self._mark_bluetooth_online(False)
+        if self._server_is_busy() and self._current_mode() == 'bluetooth':
+            logger.info("手动断开蓝牙，停止 OSC 服务并解锁连接方式切换")
+            self._server_task.cancel()
 
     def generate_qrcode(self, data: str):
         """生成二维码并转换为PySide6可显示的QPixmap"""
@@ -855,7 +870,7 @@ class NetworkConfigTab(QWidget):
             # 确保UI状态与控制器状态同步
             self.main_window.controller_settings_tab.sync_from_controller()
         else:
-            self.connection_status_label.setText(str(_("network_tab.offline")))
+            self.connection_status_label.setText(self._offline_status_text())
             self.connection_status_label.setStyleSheet("""
                 QLabel {
                     background-color: red;
@@ -903,10 +918,14 @@ class NetworkConfigTab(QWidget):
                 'A': {'min': 0, 'max': 100},
                 'B': {'min': 0, 'max': 100}
             })
+            deadzone = float(addr.get('deadzone', 0)) / 100.0
+            curve = addr.get('curve', 'linear')
             handler = functools.partial(self.handle_osc_message_task_pb_with_channels, 
                                         controller=controller, 
                                         channels=channels,
-                                        mapping_ranges=mapping_ranges)
+                                        mapping_ranges=mapping_ranges,
+                                        deadzone=deadzone,
+                                        curve=curve)
             self.dispatcher.map(address, handler)
             self.osc_address_handlers.setdefault(address, []).append(handler)
         logger.info("OSC dispatcher mappings updated with custom addresses.")
@@ -952,8 +971,12 @@ class NetworkConfigTab(QWidget):
         self._feed_osc_debug(address, args)
         asyncio.create_task(controller.handle_osc_message_pad(address, *args))
 
-    def handle_osc_message_task_pb_with_channels(self, address, *args, controller, channels, mapping_ranges=None):
-        """将OSC命令传递给控制器队列处理机制，带通道信息和映射范围"""
+    def handle_osc_message_task_pb_with_channels(
+        self, address, *args, controller, channels, mapping_ranges=None, deadzone=0.0, curve='linear'
+    ):
+        """将OSC命令传递给控制器队列处理机制，带通道信息、映射范围、死区与曲线"""
+        if not args:
+            return
         # 确保channels参数格式统一
         channel_list = []
         if isinstance(channels, dict):
@@ -968,7 +991,16 @@ class NetworkConfigTab(QWidget):
         
         logger.info(f"收到OSC消息 (参数绑定): {address} {args} 通道: {channel_list}")
         self._feed_osc_debug(address, args)
-        asyncio.create_task(controller.handle_osc_message_pb(address, *args, channels=channel_list, mapping_ranges=mapping_ranges))
+        asyncio.create_task(
+            controller.handle_osc_message_pb(
+                address,
+                args[0],
+                channels=channel_list,
+                mapping_ranges=mapping_ranges,
+                deadzone=deadzone,
+                curve=curve,
+            )
+        )
 
     def handle_osc_message_task_sps(self, address, *args, controller):
         """将 OGB/SPS OSC 参数传递给控制器聚合处理。"""
@@ -1039,7 +1071,7 @@ class NetworkConfigTab(QWidget):
         if hasattr(self.main_window, 'app_status_online') and self.main_window.app_status_online:
             self.connection_status_label.setText(str(_("network_tab.online")))
         else:
-            self.connection_status_label.setText(str(_("network_tab.offline")))
+            self.connection_status_label.setText(self._offline_status_text())
 
         # 更新按钮文本
         self._update_start_button()

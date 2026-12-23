@@ -24,6 +24,41 @@ PANIC_OSC_ADDRESS = "/avatar/parameters/DGLAB/Panic"
 OSC_FEEDBACK_PREFIX = "/avatar/parameters/DGLAB"
 LOW_BATTERY_THRESHOLD = 20
 
+INTERACTION_CURVES = ("linear", "ease_in", "ease_out", "threshold")
+
+
+def apply_interaction_curve(value: float, deadzone: float = 0.0, curve: str = "linear") -> tuple[float, bool]:
+    """
+    将归一化交互输入 [0, 1] 经过死区与映射曲线变换，返回 (shaped_value, in_deadzone)。
+    - in_deadzone 为 True 时，对应通道输出强制为 0（无视 min 下限）。
+    - curve 支持:
+      * linear: 线性
+      * ease_in: 缓升（平方，轻触很轻、深拉骤强）
+      * ease_out: 灵敏（开方，轻触即有明显响应）
+      * threshold: 阈值开关（超过死区即满值 1.0；若死区为 0，则 >= 0.5 触发）
+    """
+    v = max(0.0, min(1.0, float(value)))
+    dz = max(0.0, min(0.95, float(deadzone)))
+
+    if curve == "threshold":
+        threshold = dz if dz > 0.0 else 0.5
+        if v < threshold or v <= 0.0:
+            return 0.0, True
+        return 1.0, False
+
+    if dz > 0.0:
+        if v <= dz:
+            return 0.0, True
+        normalized = (v - dz) / (1.0 - dz)
+    else:
+        normalized = v
+
+    if curve == "ease_in":
+        return normalized * normalized, False
+    if curve == "ease_out":
+        return math.sqrt(normalized), False
+    return normalized, False
+
 
 class ControllerSignals(QObject):
     """控制器状态变更信号，用于将后端状态安全投递到 UI 层（解耦 GUI 控件）"""
@@ -287,16 +322,20 @@ class DGLabController:
                 await self.toggle_chatbox(value)
             # 波形控制 - 可根据需要添加到命令队列
             elif address.startswith("/avatar/parameters/SoundPad/Button/"):
-                button_num = int(address.split("/")[-1])
-                if button_num >= 7 and button_num <= 22:  # 波形选择按钮
-                    pulse_index = button_num - 7
-                    if value:  # 按下事件
-                        # 使用特定前缀标识波形命令
-                        await self.set_pulse_data(value, self.current_select_channel, pulse_index)
+                suffix = address.split("/")[-1]
+                if suffix.isdigit():
+                    button_num = int(suffix)
+                    if 7 <= button_num <= 22:  # 波形选择按钮
+                        pulse_index = button_num - 7
+                        if value:  # 按下事件
+                            # 使用特定前缀标识波形命令
+                            await self.set_pulse_data(value, self.current_select_channel, pulse_index)
         except Exception as e:
             logger.error(f"处理面板 OSC 消息出错: {e}", exc_info=True)
 
-    async def handle_osc_message_pb(self, address, value, channels=None, mapping_ranges=None):
+    async def handle_osc_message_pb(
+        self, address, value, channels=None, mapping_ranges=None, deadzone=0.0, curve="linear"
+    ):
         """
         处理交互控制的 OSC 消息（物理骨等）
         
@@ -304,10 +343,20 @@ class DGLabController:
         :param value: OSC 数据值 (0-1 之间的浮点数)
         :param channels: 要应用的通道列表 ["A", "B"]
         :param mapping_ranges: 映射范围字典 {'A': {'min': 0, 'max': 100}, 'B': {'min': 0, 'max': 100}}
+        :param deadzone: 死区比例 (0.0 - 0.95)
+        :param curve: 映射曲线 ('linear' / 'ease_in' / 'ease_out' / 'threshold')
         """
         try:
             if not channels:
                 return
+            if isinstance(value, bool):
+                numeric_value = 1.0 if value else 0.0
+            elif isinstance(value, (int, float)) and math.isfinite(value):
+                numeric_value = max(0.0, min(1.0, float(value)))
+            else:
+                logger.debug(f"忽略非数值交互 OSC 参数: {address} -> {value!r}")
+                return
+            shaped, in_deadzone = apply_interaction_curve(numeric_value, deadzone=deadzone, curve=curve)
             
             # 如果没有提供映射范围，使用默认的 0-100%
             if mapping_ranges is None:
@@ -318,17 +367,16 @@ class DGLabController:
                 if channel_name == "A" and self.enable_interaction_mode_a:
                     # 只在 last_strength 存在时才发送交互命令
                     if self.last_strength:
-                        # 获取A通道的映射范围
-                        a_min = mapping_ranges.get('A', {}).get('min', 0) / 100.0
-                        a_max = mapping_ranges.get('A', {}).get('max', 100) / 100.0
-                        
-                        # 确保min <= max
-                        if a_min > a_max:
-                            a_min, a_max = a_max, a_min
-                        
-                        # 在映射范围内进行线性映射
-                        mapped_percent = a_min + (a_max - a_min) * value
-                        mapped_value = int(mapped_percent * self.last_strength.a_limit)
+                        if in_deadzone:
+                            mapped_value = 0
+                        else:
+                            # 获取A通道的映射范围
+                            a_min = mapping_ranges.get('A', {}).get('min', 0) / 100.0
+                            a_max = mapping_ranges.get('A', {}).get('max', 100) / 100.0
+                            if a_min > a_max:
+                                a_min, a_max = a_max, a_min
+                            mapped_percent = a_min + (a_max - a_min) * shaped
+                            mapped_value = int(mapped_percent * self.last_strength.a_limit)
                         
                         await self.add_command(CommandType.INTERACTION_COMMAND,
                                              Channel.A,
@@ -338,17 +386,16 @@ class DGLabController:
                 elif channel_name == "B" and self.enable_interaction_mode_b:
                     # 只在 last_strength 存在时才发送交互命令
                     if self.last_strength:
-                        # 获取B通道的映射范围
-                        b_min = mapping_ranges.get('B', {}).get('min', 0) / 100.0
-                        b_max = mapping_ranges.get('B', {}).get('max', 100) / 100.0
-                        
-                        # 确保min <= max
-                        if b_min > b_max:
-                            b_min, b_max = b_max, b_min
-                        
-                        # 在映射范围内进行线性映射
-                        mapped_percent = b_min + (b_max - b_min) * value
-                        mapped_value = int(mapped_percent * self.last_strength.b_limit)
+                        if in_deadzone:
+                            mapped_value = 0
+                        else:
+                            # 获取B通道的映射范围
+                            b_min = mapping_ranges.get('B', {}).get('min', 0) / 100.0
+                            b_max = mapping_ranges.get('B', {}).get('max', 100) / 100.0
+                            if b_min > b_max:
+                                b_min, b_max = b_max, b_min
+                            mapped_percent = b_min + (b_max - b_min) * shaped
+                            mapped_value = int(mapped_percent * self.last_strength.b_limit)
                         
                         await self.add_command(CommandType.INTERACTION_COMMAND,
                                              Channel.B,

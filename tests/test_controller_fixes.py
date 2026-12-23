@@ -12,7 +12,12 @@ from pydglab_ws import Channel, StrengthData, StrengthOperationType
 import command_types
 import dglab_controller
 from command_types import CommandType
-from dglab_controller import DGLabController, OSC_FEEDBACK_PREFIX, PANIC_OSC_ADDRESS
+from dglab_controller import (
+    DGLabController,
+    OSC_FEEDBACK_PREFIX,
+    PANIC_OSC_ADDRESS,
+    apply_interaction_curve,
+)
 from global_hotkey import parse_hotkey
 from gui.bluetooth_panel import BluetoothPanel
 from gui.controller_settings_tab import ControllerSettingsTab
@@ -104,6 +109,49 @@ class ControllerEmergencyAndModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(allowed)
         await asyncio.sleep(0.05)
         self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 15)
+
+    async def test_malformed_osc_inputs_do_not_raise(self):
+        # 非数字按钮后缀不应抛异常
+        await self.controller.handle_osc_message_pad("/avatar/parameters/SoundPad/Button/notanumber", 1)
+        # 非数值或越界 PhysBone 参数不应抛异常，且超范围数值会被钳制到 [0, 1]
+        await self.controller.handle_osc_message_pb("/avatar/parameters/DG-LAB/UpperLeg_L", "bad", channels=["A"])
+        self.device.set_strength.assert_not_awaited()
+
+        await self.controller.handle_osc_message_pb("/avatar/parameters/DG-LAB/UpperLeg_L", 2.5, channels=["A"])
+        await asyncio.sleep(0.05)
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 100)
+
+    async def test_interaction_curve_and_deadzone(self):
+        # 死区拦截：<= deadzone 返回 in_deadzone=True，输出强制为 0（即使 min > 0）
+        self.assertEqual(apply_interaction_curve(0.15, deadzone=0.2, curve="linear"), (0.0, True))
+        # 线性重新归一化：(0.6 - 0.2) / 0.8 = 0.5
+        val, dz = apply_interaction_curve(0.6, deadzone=0.2, curve="linear")
+        self.assertFalse(dz)
+        self.assertAlmostEqual(val, 0.5)
+        # ease_in (平方): 0.5^2 = 0.25
+        val_in, _ = apply_interaction_curve(0.6, deadzone=0.2, curve="ease_in")
+        self.assertAlmostEqual(val_in, 0.25)
+        # ease_out (开方): sqrt(0.25) = 0.5
+        val_out, _ = apply_interaction_curve(0.25, deadzone=0.0, curve="ease_out")
+        self.assertAlmostEqual(val_out, 0.5)
+        # threshold: 低于死区为 0，达到死区直接 1.0
+        self.assertEqual(apply_interaction_curve(0.19, deadzone=0.2, curve="threshold"), (0.0, True))
+        self.assertEqual(apply_interaction_curve(0.20, deadzone=0.2, curve="threshold"), (1.0, False))
+
+        # 通过 handle_osc_message_pb 验证死区内强制归零、死区外按曲线映射
+        ranges = {"A": {"min": 20, "max": 100}, "B": {"min": 0, "max": 100}}
+        await self.controller.handle_osc_message_pb(
+            "/avatar/parameters/CurveTest", 0.1, channels=["A"], mapping_ranges=ranges, deadzone=0.2, curve="ease_in"
+        )
+        await asyncio.sleep(0.06)
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 0)
+
+        await self.controller.handle_osc_message_pb(
+            "/avatar/parameters/CurveTest", 0.6, channels=["A"], mapping_ranges=ranges, deadzone=0.2, curve="ease_in"
+        )
+        await asyncio.sleep(0.06)
+        # shaped=0.25 -> 20% + 80%*0.25 = 40% -> limit 100 -> 40
+        self.device.set_strength.assert_any_await(Channel.A, StrengthOperationType.SET_TO, 40)
 
     async def test_osc_panic_triggers_but_false_does_not_release(self):
         await self.controller.handle_osc_message_pad(PANIC_OSC_ADDRESS, True)
@@ -514,3 +562,32 @@ class BluetoothPanelEnhancementsTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(started)
         dummy.start_server.assert_not_called()
         dummy.bluetooth_panel.connect_device.assert_not_called()
+
+    async def test_bluetooth_connect_auto_starts_osc_server(self):
+        from gui.network_config_tab import NetworkConfigTab
+
+        event = asyncio.Event()
+        dummy = SimpleNamespace(
+            _bluetooth_connected_event=event,
+            _current_mode=lambda: "bluetooth",
+            _server_is_busy=lambda: False,
+            start_server=Mock(),
+        )
+        await NetworkConfigTab._on_bluetooth_client_ready(dummy, Mock())
+        self.assertTrue(event.is_set())
+        dummy.start_server.assert_called_once()
+
+    async def test_bluetooth_manual_disconnect_stops_server_task(self):
+        from gui.network_config_tab import NetworkConfigTab
+
+        task = asyncio.create_task(asyncio.sleep(10))
+        dummy = SimpleNamespace(
+            _server_task=task,
+            _current_mode=lambda: "bluetooth",
+            _server_is_busy=lambda: not task.done(),
+            _mark_bluetooth_online=Mock(),
+        )
+        await NetworkConfigTab._on_bluetooth_client_lost(dummy)
+        await asyncio.sleep(0)
+        self.assertTrue(task.cancelled())
+        dummy._mark_bluetooth_online.assert_called_once_with(False)
