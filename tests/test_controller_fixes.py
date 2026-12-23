@@ -423,3 +423,94 @@ class BluetoothPanelEnhancementsTests(unittest.IsolatedAsyncioTestCase):
 
         fake_client.connect.assert_awaited_once()
         panel.on_client_ready.assert_awaited_once_with(fake_client)
+
+    async def test_battery_callback_updates_panel_realtime(self):
+        from dglab_bluetooth.client import BluetoothDGClient
+
+        client = BluetoothDGClient()
+        mw = SimpleNamespace(settings={})
+        panel = BluetoothPanel(mw, lambda: client)
+        panel.ensure_client()
+
+        await client._handle_battery(18)
+        self.assertEqual(client.battery_level, 18)
+        self.assertIn("18%", panel.battery_label.text())
+        self.assertIn("#c0392b", panel.battery_label.styleSheet())
+
+        await client._handle_battery(95)
+        self.assertIn("95%", panel.battery_label.text())
+        self.assertEqual(panel.battery_label.styleSheet(), "")
+
+    async def test_balance_params_and_auto_connect_persistence(self):
+        mw = SimpleNamespace(
+            settings={
+                "bluetooth_limit_a": 120,
+                "bluetooth_limit_b": 110,
+                "bluetooth_freq_balance": 140,
+                "bluetooth_strength_balance": 85,
+                "bluetooth_auto_connect": True,
+            }
+        )
+        fake_client = Mock()
+        fake_client.is_connected = True
+        fake_client.set_limits = Mock()
+        fake_client.set_balances = Mock()
+        fake_client.apply_device_params = AsyncMock(return_value=True)
+        fake_client.set_connected_callback = Mock()
+        fake_client.set_disconnected_callback = Mock()
+        fake_client.set_battery_callback = Mock()
+
+        panel = BluetoothPanel(mw, lambda: fake_client)
+        self.assertEqual(panel.freq_balance_spinbox.value(), 140)
+        self.assertEqual(panel.strength_balance_spinbox.value(), 85)
+        self.assertTrue(panel.auto_connect_checkbox.isChecked())
+
+        panel.ensure_client()
+        panel.limit_a_spinbox.setValue(90)
+        panel.limit_b_spinbox.setValue(80)
+        panel.freq_balance_spinbox.setValue(160)
+        panel.strength_balance_spinbox.setValue(120)
+
+        with patch("config.save_settings") as mock_save:
+            await panel._apply_limits_task()
+
+        fake_client.set_limits.assert_called_once_with(90, 80)
+        fake_client.set_balances.assert_called_once_with(160, 120)
+        fake_client.apply_device_params.assert_awaited_once()
+        mock_save.assert_called_once()
+        self.assertEqual(mw.settings["bluetooth_freq_balance"], 160)
+        self.assertEqual(mw.settings["bluetooth_strength_balance"], 120)
+
+    async def test_auto_connect_on_startup_conditions(self):
+        from gui.network_config_tab import NetworkConfigTab
+
+        dummy = SimpleNamespace(
+            main_window=SimpleNamespace(
+                settings={
+                    "bluetooth_auto_connect": True,
+                    "bluetooth_address": "AA:BB:CC:DD:EE:FF",
+                    "bluetooth_name": "47L121000",
+                }
+            ),
+            _current_mode=lambda: "bluetooth",
+            _server_is_busy=lambda: False,
+            start_server=Mock(),
+            bluetooth_panel=SimpleNamespace(connect_device=Mock()),
+        )
+
+        with patch("gui.network_config_tab.bleak_available", return_value=True):
+            started = NetworkConfigTab.auto_connect_bluetooth_on_startup(dummy)
+
+        self.assertTrue(started)
+        dummy.start_server.assert_called_once()
+        dummy.bluetooth_panel.connect_device.assert_called_once()
+
+        # 未开启自动连接时不应触发
+        dummy.main_window.settings["bluetooth_auto_connect"] = False
+        dummy.start_server.reset_mock()
+        dummy.bluetooth_panel.connect_device.reset_mock()
+        with patch("gui.network_config_tab.bleak_available", return_value=True):
+            started = NetworkConfigTab.auto_connect_bluetooth_on_startup(dummy)
+        self.assertFalse(started)
+        dummy.start_server.assert_not_called()
+        dummy.bluetooth_panel.connect_device.assert_not_called()

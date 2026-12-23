@@ -16,7 +16,7 @@ from pythonosc import osc_server, dispatcher, udp_client
 from i18n import translate as _, language_signals, LANGUAGES, get_current_language, set_language
 from osc_debug import OSCDebugDisplayManager
 from services.ogb_enabled_service import OGBEnabledService
-from dglab_bluetooth import BluetoothDGClient
+from dglab_bluetooth import BluetoothDGClient, bleak_available
 from gui.bluetooth_panel import BluetoothPanel
 
 import functools # Use the built-in functools module
@@ -732,6 +732,41 @@ class NetworkConfigTab(QWidget):
             active.sync_osc_feedback(battery_level=battery if battery else None)
 
         client.set_strength_callback(on_strength)
+
+        if hasattr(client, 'set_battery_callback'):
+            low_battery_notified = {'sent': False}
+
+            async def on_battery(level):
+                active = self.main_window.controller
+                if active is None:
+                    return
+                active.sync_osc_feedback(battery_level=level)
+                if 0 < level <= 20:
+                    if not low_battery_notified['sent'] and active.enable_chatbox_status:
+                        low_battery_notified['sent'] = True
+                        await active.send_strength_status()
+                else:
+                    low_battery_notified['sent'] = False
+
+            client.set_battery_callback(on_battery)
+
+    def auto_connect_bluetooth_on_startup(self) -> bool:
+        """如果处于蓝牙模式且开启了“启动时自动连接”并记住过设备，则自动启动并连接"""
+        settings = getattr(self.main_window, 'settings', {}) or {}
+        if self._current_mode() != 'bluetooth':
+            return False
+        if not settings.get('bluetooth_auto_connect', False):
+            return False
+        if not settings.get('bluetooth_address'):
+            return False
+        if not bleak_available():
+            logger.warning("已启用启动自动连接，但未安装 bleak，跳过")
+            return False
+        logger.info(f"启动时自动连接上次蓝牙设备: {settings.get('bluetooth_name') or settings.get('bluetooth_address')}")
+        if not self._server_is_busy():
+            self.start_server()
+        self.bluetooth_panel.connect_device()
+        return True
 
     def _mark_bluetooth_online(self, online: bool):
         self.main_window.app_status_online = online

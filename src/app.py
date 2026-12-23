@@ -299,11 +299,12 @@ if __name__ == "__main__":
     window.show()
     logger.info("Application startup complete")
 
-    # 在事件循环启动后安排 auto_update_check
-    async def start_auto_update():
+    # 在事件循环启动后安排自动更新检查与蓝牙自动连接
+    async def start_startup_tasks():
+        window.network_config_tab.auto_connect_bluetooth_on_startup()
         if window.settings.get('auto_update', False):
             await window.auto_update_check()
-    loop.create_task(start_auto_update())
+    loop.create_task(start_startup_tasks())
 
     with loop:
         loop.run_forever()

@@ -103,6 +103,7 @@ class BluetoothDGClient:
         self._on_strength: List[Callable[[object], Awaitable[None]]] = []
         self._on_connected: List[Callable[[], Awaitable[None]]] = []
         self._on_disconnected: List[Callable[[], Awaitable[None]]] = []
+        self._on_battery: List[Callable[[int], Awaitable[None]]] = []
 
         self._controller.set_connected_callback(self._handle_connected)
         self._controller.set_disconnected_callback(self._handle_disconnected)
@@ -159,6 +160,9 @@ class BluetoothDGClient:
 
     def set_disconnected_callback(self, callback: Callable[[], Awaitable[None]]) -> None:
         self._on_disconnected.append(callback)
+
+    def set_battery_callback(self, callback: Callable[[int], Awaitable[None]]) -> None:
+        self._on_battery.append(callback)
 
     # ============ pydglab 兼容接口 ============
 
@@ -245,3 +249,5 @@ class BluetoothDGClient:
 
     async def _handle_battery(self, level: int) -> None:
         self.battery_level = level
+        for callback in self._on_battery:
+            await callback(level)

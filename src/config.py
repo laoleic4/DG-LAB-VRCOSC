@@ -40,6 +40,7 @@ DEFAULT_SETTINGS = {
     'connection_mode': 'websocket',
     'bluetooth_address': '',
     'bluetooth_name': '',
+    'bluetooth_auto_connect': False,
     'bluetooth_auto_reconnect': True,
     'bluetooth_limit_a': 200,
     'bluetooth_limit_b': 200,

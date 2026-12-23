@@ -83,6 +83,11 @@ class BluetoothPanel(QGroupBox):
         self.auto_reconnect_checkbox.setChecked(bool(settings.get('bluetooth_auto_reconnect', True)))
         self.auto_reconnect_checkbox.toggled.connect(self._on_auto_reconnect_toggled)
         action_row.addWidget(self.auto_reconnect_checkbox)
+
+        self.auto_connect_checkbox = QCheckBox(str(_("bluetooth.auto_connect")))
+        self.auto_connect_checkbox.setChecked(bool(settings.get('bluetooth_auto_connect', False)))
+        self.auto_connect_checkbox.toggled.connect(self._on_auto_connect_toggled)
+        action_row.addWidget(self.auto_connect_checkbox)
         action_row.addStretch()
         layout.addLayout(action_row)
 
@@ -103,15 +108,34 @@ class BluetoothPanel(QGroupBox):
         settings = getattr(main_window, 'settings', {}) or {}
         self.limit_a_spinbox.setValue(int(settings.get('bluetooth_limit_a', 200)))
         self.limit_b_spinbox.setValue(int(settings.get('bluetooth_limit_b', 200)))
-        limit_row.addWidget(QLabel(str(_("bluetooth.limit_a"))))
+        self.limit_a_label = QLabel(str(_("bluetooth.limit_a")))
+        self.limit_b_label = QLabel(str(_("bluetooth.limit_b")))
+        limit_row.addWidget(self.limit_a_label)
         limit_row.addWidget(self.limit_a_spinbox)
-        limit_row.addWidget(QLabel(str(_("bluetooth.limit_b"))))
+        limit_row.addWidget(self.limit_b_label)
         limit_row.addWidget(self.limit_b_spinbox)
         self.apply_limit_button = QPushButton(str(_("bluetooth.apply_limit")))
         self.apply_limit_button.clicked.connect(self.apply_limits)
         limit_row.addWidget(self.apply_limit_button)
         limit_row.addStretch()
         layout.addLayout(limit_row)
+
+        # V3 BF 频率平衡 & 强度平衡（0-255，默认 100）
+        balance_row = QHBoxLayout()
+        self.freq_balance_label = QLabel(str(_("bluetooth.freq_balance")))
+        self.freq_balance_spinbox = QSpinBox()
+        self.freq_balance_spinbox.setRange(0, 255)
+        self.freq_balance_spinbox.setValue(int(settings.get('bluetooth_freq_balance', 100)))
+        self.strength_balance_label = QLabel(str(_("bluetooth.strength_balance")))
+        self.strength_balance_spinbox = QSpinBox()
+        self.strength_balance_spinbox.setRange(0, 255)
+        self.strength_balance_spinbox.setValue(int(settings.get('bluetooth_strength_balance', 100)))
+        balance_row.addWidget(self.freq_balance_label)
+        balance_row.addWidget(self.freq_balance_spinbox)
+        balance_row.addWidget(self.strength_balance_label)
+        balance_row.addWidget(self.strength_balance_spinbox)
+        balance_row.addStretch()
+        layout.addLayout(balance_row)
 
         self.hint_label = QLabel(str(_("bluetooth.hint")))
         self.hint_label.setWordWrap(True)
@@ -172,6 +196,13 @@ class BluetoothPanel(QGroupBox):
             save_settings(settings)
         if not checked:
             self._cancel_reconnect()
+
+    def _on_auto_connect_toggled(self, checked: bool) -> None:
+        settings = getattr(self.main_window, 'settings', None)
+        if settings is not None:
+            settings['bluetooth_auto_connect'] = bool(checked)
+            from config import save_settings
+            save_settings(settings)
 
     def _cancel_reconnect(self) -> None:
         if self._reconnect_task is not None and not self._reconnect_task.done():
@@ -323,7 +354,11 @@ class BluetoothPanel(QGroupBox):
     async def _apply_limits_task(self) -> None:
         a_limit = self.limit_a_spinbox.value()
         b_limit = self.limit_b_spinbox.value()
+        freq_balance = self.freq_balance_spinbox.value()
+        strength_balance = self.strength_balance_spinbox.value()
         self._client.set_limits(a_limit, b_limit)
+        if hasattr(self._client, 'set_balances'):
+            self._client.set_balances(freq_balance, strength_balance)
         try:
             ok = await self._client.apply_device_params()
         except Exception as exc:  # noqa: BLE001
@@ -339,6 +374,8 @@ class BluetoothPanel(QGroupBox):
         if settings is not None:
             settings['bluetooth_limit_a'] = a_limit
             settings['bluetooth_limit_b'] = b_limit
+            settings['bluetooth_freq_balance'] = freq_balance
+            settings['bluetooth_strength_balance'] = strength_balance
             from config import save_settings
             save_settings(settings)
         self._set_status(str(_("bluetooth.limit_applied")).format(a=a_limit, b=b_limit), ok=True)
@@ -350,7 +387,12 @@ class BluetoothPanel(QGroupBox):
             self._client = self._client_factory()
             self._client.set_connected_callback(self._on_connected)
             self._client.set_disconnected_callback(self._on_disconnected)
+            if hasattr(self._client, 'set_battery_callback'):
+                self._client.set_battery_callback(self._on_battery)
         return self._client
+
+    async def _on_battery(self, level: int) -> None:
+        self.update_battery(level)
 
     def ensure_client(self):
         """供 NetworkConfigTab 复用同一个客户端实例"""
@@ -427,6 +469,11 @@ class BluetoothPanel(QGroupBox):
         self.connect_button.setText(str(_("bluetooth.connect")))
         self.disconnect_button.setText(str(_("bluetooth.disconnect")))
         self.auto_reconnect_checkbox.setText(str(_("bluetooth.auto_reconnect")))
+        self.auto_connect_checkbox.setText(str(_("bluetooth.auto_connect")))
+        self.limit_a_label.setText(str(_("bluetooth.limit_a")))
+        self.limit_b_label.setText(str(_("bluetooth.limit_b")))
+        self.freq_balance_label.setText(str(_("bluetooth.freq_balance")))
+        self.strength_balance_label.setText(str(_("bluetooth.strength_balance")))
         self.apply_limit_button.setText(str(_("bluetooth.apply_limit")))
         if not bleak_available():
             self.hint_label.setText(str(_("bluetooth.missing_dependency")))
