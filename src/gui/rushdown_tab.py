@@ -66,6 +66,7 @@ class RushdownTab(QWidget):
         self.info_row_layout = QHBoxLayout()
         self._player_name = ""
         self._current_wave = 0
+        self._is_boss_wave = False
         self._current_hp = None
         self._current_armor = None
         self._last_hit_text = ""
@@ -320,7 +321,10 @@ class RushdownTab(QWidget):
 
     def _refresh_info_labels(self):
         name = self._player_name or _("rushdown_tab.unknown")
-        wave_str = str(self._current_wave) if self._current_wave > 0 else "-"
+        if self._current_wave > 0:
+            wave_str = f"{self._current_wave} (Boss)" if self._is_boss_wave else str(self._current_wave)
+        else:
+            wave_str = "-"
         self.player_label.setText(
             f"{_('rushdown_tab.player')}: {name}  |  {_('rushdown_tab.wave')}: {wave_str}"
         )
@@ -470,8 +474,8 @@ class RushdownTab(QWidget):
     def _on_context_updated(self, ctx):
         if ctx.get("player"):
             self._player_name = ctx["player"]
-        if ctx.get("wave"):
-            self._current_wave = ctx["wave"]
+        self._current_wave = int(ctx.get("wave", 0) or 0)
+        self._is_boss_wave = bool(ctx.get("is_boss", False))
         self._refresh_info_labels()
 
     def _on_watcher_status_changed(self, state, detail):
@@ -507,6 +511,11 @@ class RushdownTab(QWidget):
 
         if kind == "wave":
             self._current_wave = data.get("wave", self._current_wave)
+            self._is_boss_wave = bool(data.get("boss", False))
+            if data.get("state") == "run_end":
+                self._riding = False
+                if not self.death_penalty_active:
+                    self.reset_damage()
             self._refresh_info_labels()
             return
 

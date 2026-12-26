@@ -273,19 +273,46 @@ def parse_rushdown_line(
             )
         return None
 
-    # 10. 波次开始/结束: game wave.start / game wave.end
+    # 10. 波次与对局阶段: wave.start / wave.end / boss.start / supply / run.start / run.end / lobby
     if body.startswith("game wave.start "):
         kv = _extract_kv(body)
         return RushdownEvent(
             kind="wave",
-            data={"state": "start", "wave": _parse_int(kv.get("w"))},
+            data={"state": "start", "wave": _parse_int(kv.get("w")), "boss": False},
         )
 
     if body.startswith("game wave.end "):
         kv = _extract_kv(body)
         return RushdownEvent(
             kind="wave",
-            data={"state": "end", "wave": _parse_int(kv.get("w"))},
+            data={"state": "end", "wave": _parse_int(kv.get("w")), "boss": False},
+        )
+
+    if body.startswith("game boss.start "):
+        kv = _extract_kv(body)
+        return RushdownEvent(
+            kind="wave",
+            data={"state": "boss", "wave": _parse_int(kv.get("w")), "boss": True},
+        )
+
+    if body.startswith("game supply "):
+        kv = _extract_kv(body)
+        return RushdownEvent(
+            kind="wave",
+            data={"state": "supply", "wave": _parse_int(kv.get("w")), "boss": False},
+        )
+
+    if body.startswith("game run.start "):
+        kv = _extract_kv(body)
+        return RushdownEvent(
+            kind="wave",
+            data={"state": "run_start", "wave": _parse_int(kv.get("w"), default=1), "boss": False},
+        )
+
+    if body.startswith(("game run.end ", "game lobby ")):
+        return RushdownEvent(
+            kind="wave",
+            data={"state": "run_end", "wave": 0, "boss": False},
         )
 
     return None
@@ -313,6 +340,7 @@ def scan_log_context(log_path: str) -> Dict[str, Any]:
     room = ""
     player = ""
     wave = 0
+    is_boss = False
     try:
         with open(log_path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -320,16 +348,29 @@ def scan_log_context(log_path: str) -> Dict[str, Any]:
                     m = _RE_ENTERING_ROOM.search(line.strip())
                     if m:
                         room = m.group(1).strip()
+                        wave = 0
+                        is_boss = False
                 elif "[GiboKF] plr me.join " in line:
                     kv = _extract_kv(line.split("[GiboKF] plr me.join ", 1)[1])
                     if kv.get("name"):
                         player = kv["name"]
                     if kv.get("w"):
                         wave = _parse_int(kv.get("w"))
-                elif "[GiboKF] game wave.start " in line:
-                    kv = _extract_kv(line.split("[GiboKF] game wave.start ", 1)[1])
-                    if kv.get("w"):
-                        wave = _parse_int(kv.get("w"))
+                elif "[GiboKF] game " in line:
+                    body = line.split("[GiboKF] ", 1)[1]
+                    if body.startswith(("game wave.start ", "game wave.end ", "game supply ", "game run.start ")):
+                        kv = _extract_kv(body)
+                        if kv.get("w"):
+                            wave = _parse_int(kv.get("w"))
+                        is_boss = False
+                    elif body.startswith("game boss.start "):
+                        kv = _extract_kv(body)
+                        if kv.get("w"):
+                            wave = _parse_int(kv.get("w"))
+                        is_boss = True
+                    elif body.startswith(("game run.end ", "game lobby ")):
+                        wave = 0
+                        is_boss = False
     except OSError as e:
         logger.warning(f"扫描 VRChat 日志上下文失败: {e}")
     return {
@@ -337,6 +378,7 @@ def scan_log_context(log_path: str) -> Dict[str, Any]:
         "is_rushdown": is_rushdown_room(room),
         "player": player,
         "wave": wave,
+        "is_boss": is_boss,
     }
 
 

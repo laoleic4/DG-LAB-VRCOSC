@@ -35,6 +35,7 @@ class NetworkConfigTab(QWidget):
         self.original_qrcode_pixmap = None  # 保存原始二维码图像
         self._server_task = None
         self._server_started = False
+        self._server_stopping = False
         self._server_error = None
 
         # 主布局使用QHBoxLayout
@@ -296,8 +297,20 @@ class NetworkConfigTab(QWidget):
             logger.info(f"Language changed to {LANGUAGES.get(selected_language, selected_language)} ({selected_language})")
 
     def start_server_button_clicked(self):
-        """启动按钮被点击后的处理逻辑"""
-        self.start_server()
+        """启动/断开按钮被点击后的处理逻辑"""
+        if self._server_is_busy() and self._server_started and not self._server_stopping:
+            self.stop_server()
+        else:
+            self.start_server()
+
+    def stop_server(self):
+        """主动断开 WebSocket / 停止当前网络服务并释放资源"""
+        if not self._server_is_busy():
+            return
+        logger.info("正在断开网络连接并停止服务...")
+        self._server_stopping = True
+        self._server_task.cancel()
+        self._update_start_button()
 
     def _server_is_busy(self):
         return self._server_task is not None and not self._server_task.done()
@@ -310,13 +323,18 @@ class NetworkConfigTab(QWidget):
         valid = bluetooth_mode or (bool(self.ip_combobox.currentText()) and (
             not remote_enabled or self.validate_ip_address(remote_address)
         ))
-        self.start_button.setEnabled(not busy and valid)
-        if busy:
-            text_key = "network_tab.started" if self._server_started else "network_tab.starting"
+        can_disconnect = busy and self._server_started and not self._server_stopping
+        self.start_button.setEnabled(can_disconnect or (not busy and valid))
+        if can_disconnect:
+            text_key = "network_tab.disconnect"
+            color = "#d9534f"
+        elif busy:
+            text_key = "network_tab.starting"
+            color = "grey"
         else:
             text_key = "network_tab.start_failed" if self._server_error else "network_tab.connect"
+            color = "grey" if not valid else "red" if self._server_error else "green"
         self.start_button.setText(str(_(text_key)))
-        color = "grey" if busy or not valid else "red" if self._server_error else "green"
         self.start_button.setStyleSheet(f"background-color: {color}; color: white;")
 
         for widget in (self.ip_combobox, self.port_spinbox, self.osc_auto_checkbox,
@@ -376,6 +394,7 @@ class NetworkConfigTab(QWidget):
             self._report_server_error(exc)
         self._server_task = None
         self._server_started = False
+        self._server_stopping = False
         self._osc_status_timer.stop()
         self._update_start_button()
         self.refresh_osc_status()
@@ -408,6 +427,7 @@ class NetworkConfigTab(QWidget):
         osc_port = None if self.osc_auto_checkbox.isChecked() else self.osc_port_spinbox.value()
         self._server_error = None
         self._server_started = False
+        self._server_stopping = False
         try:
             loop = asyncio.get_running_loop()
             self._server_task = loop.create_task(self.run_server(selected_ip, selected_port, osc_port))
@@ -513,6 +533,7 @@ class NetworkConfigTab(QWidget):
                             self._clear_osc_mappings()
                             self.update_connection_status(False)
                         self._server_started = False
+                        self._server_stopping = False
                         self._osc_status_timer.stop()
                         self.original_qrcode_pixmap = None
                         self.qrcode_label.clear()

@@ -173,6 +173,22 @@ def test_parse_player_revive_heal_ride_wave():
     )
     assert wave_start is not None and wave_start.kind == "wave" and wave_start.data["wave"] == 7
 
+    boss_start = parse_rushdown_line(
+        "2026.12.27 02:47:51 Debug - [GiboKF] game boss.start t=1904.0 run=2 w=9 dir=0 boss=3 hp=152418/152418 living=2\n"
+    )
+    assert boss_start is not None and boss_start.kind == "wave"
+    assert boss_start.data["wave"] == 9 and boss_start.data["boss"] is True
+
+    supply = parse_rushdown_line(
+        "2026.12.26 06:08:16 Debug - [GiboKF] game supply t=3672.1 run=5 w=14 dir=0 crate=0 s=59\n"
+    )
+    assert supply is not None and supply.kind == "wave" and supply.data["wave"] == 14
+
+    run_end = parse_rushdown_line(
+        "2026.12.26 07:17:40 Debug - [GiboKF] game run.end t=7836.5 run=5 w=0 dir=0 result=win\n"
+    )
+    assert run_end is not None and run_end.kind == "wave" and run_end.data["wave"] == 0
+
     # 高频无关日志直接跳过
     assert (
         parse_rushdown_line(

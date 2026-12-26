@@ -272,6 +272,49 @@ class NetworkConfigTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_websocket_disconnect_button_stops_server_and_unlocks_controls(self):
+        tab = self.create_tab()
+
+        async def scenario():
+            service = Mock()
+            service.start = AsyncMock(return_value=15003)
+            service.stop = AsyncMock()
+            service.is_running = True
+            service.http_port = 14003
+            service.osc_port = 15003
+            service.vrc_discovered = False
+            server = self.fake_server(asyncio.Event())
+            with patch('gui.network_config_tab.DGLabWSServer', return_value=server), \
+                 patch('services.oscquery_service.OSCQueryService', return_value=service), \
+                 patch('gui.network_config_tab.DGLabController') as controller, \
+                 patch.object(tab, 'generate_qrcode'), patch.object(tab, 'update_qrcode'):
+                controller.return_value.close = AsyncMock()
+                tab.start_server_button_clicked()
+                task = tab._server_task
+                await asyncio.sleep(0)
+
+                # 启动完成后按钮应变为可点击的「断开」
+                self.assertTrue(tab._server_started)
+                self.assertTrue(tab.start_button.isEnabled())
+                self.assertEqual(tab.start_button.text(), translate('network_tab.disconnect'))
+                self.assertFalse(tab.connection_mode_combo.isEnabled())
+
+                # 再次点击同一按钮应主动断开并解锁控件
+                tab.start_server_button_clicked()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                await asyncio.sleep(0)
+
+                controller.return_value.close.assert_awaited_once()
+                service.stop.assert_awaited_once()
+                server.__aexit__.assert_awaited_once()
+                self.assertIsNone(tab._server_task)
+                self.assertTrue(tab.start_button.isEnabled())
+                self.assertEqual(tab.start_button.text(), translate('network_tab.connect'))
+                self.assertTrue(tab.connection_mode_combo.isEnabled())
+
+        asyncio.run(scenario())
+
 
 if __name__ == '__main__':
     unittest.main()
