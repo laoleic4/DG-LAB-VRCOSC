@@ -35,7 +35,7 @@ network_tab:
   status: "状态"
   online: "在线"
   offline: "未连接，请点击连接后扫描二维码"
-  offline_bluetooth: "未连接，请在下方连接蓝牙设备"
+  offline_bluetooth: "未连接，请在右侧连接蓝牙设备"
   start: "启动"
   remote_address: "远程地址"
   enable_remote: "开启异地模式"
@@ -44,11 +44,14 @@ network_tab:
   connection_mode: "连接方式"
   mode_websocket: "WebSocket（App 扫码）"
   mode_bluetooth: "蓝牙直连（V3 主机）"
+  mode_bluetooth_v2: "蓝牙直连（V2 主机 · 实验性）"
 
 bluetooth:
   title: "蓝牙直连"
+  title_v2: "蓝牙直连（V2 · 实验性）"
   scan: "扫描设备"
   scanning: "正在扫描 DG-LAB V3 设备…"
+  scanning_v2: "正在扫描 DG-LAB V2 设备（D-LAB ESTIM01）…"
   scan_failed: "扫描失败：{error}"
   found: "发现 {count} 个设备，请选择后连接"
   none_found: "未发现设备，请确认主机已开机且在附近"
@@ -74,6 +77,7 @@ bluetooth:
   limit_applied: "已写入强度上限：A {a} / B {b}"
   limit_failed: "写入上限失败：{error}"
   hint: "先在主机上开启蓝牙，扫描并点击「连接设备」后将自动启动 OSC 控制。"
+  hint_v2: "实验性支持 DG-LAB V2（D-LAB ESTIM01）：请先打开主机蓝牙，扫描并点击「连接设备」即可自动启动 OSC 控制。V2 硬件不支持平衡参数，强度上限由软件层强制截断。"
 
 controller_tab:
   title: "控制器设置"

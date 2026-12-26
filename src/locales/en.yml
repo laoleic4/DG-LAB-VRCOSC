@@ -35,7 +35,7 @@ network_tab:
   status: "Status"
   online: "Online"
   offline: "Offline, scan QR code after connecting"
-  offline_bluetooth: "Offline, connect your Bluetooth device below"
+  offline_bluetooth: "Offline, connect your Bluetooth device on the right"
   start: "Start"
   remote_address: "Remote Address"
   enable_remote: "Remote Mode"
@@ -44,11 +44,14 @@ network_tab:
   connection_mode: "Connection Mode"
   mode_websocket: "WebSocket (App QR code)"
   mode_bluetooth: "Bluetooth Direct (V3 device)"
+  mode_bluetooth_v2: "Bluetooth Direct (V2 device · Experimental)"
 
 bluetooth:
   title: "Bluetooth Direct"
+  title_v2: "Bluetooth Direct (V2 · Experimental)"
   scan: "Scan Devices"
   scanning: "Scanning for DG-LAB V3 devices…"
+  scanning_v2: "Scanning for DG-LAB V2 devices (D-LAB ESTIM01)…"
   scan_failed: "Scan failed: {error}"
   found: "Found {count} device(s), pick one and connect"
   none_found: "No device found. Make sure the device is powered on and nearby."
@@ -74,6 +77,7 @@ bluetooth:
   limit_applied: "Strength limits applied: A {a} / B {b}"
   limit_failed: "Failed to apply limits: {error}"
   hint: "Enable Bluetooth on the device, scan and click Connect — OSC control will start automatically."
+  hint_v2: "Experimental DG-LAB V2 (D-LAB ESTIM01) support: scan and click Connect to start OSC control. V2 hardware has no balance params; strength limits are enforced in software."
 
 controller_tab:
   title: "Controller Settings"

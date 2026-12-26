@@ -35,7 +35,7 @@ network_tab:
   status: "状態"
   online: "オンライン"
   offline: "オフライン、接続後にQRコードをスキャンしてください"
-  offline_bluetooth: "オフライン、下のパネルから Bluetooth デバイスを接続してください"
+  offline_bluetooth: "オフライン、右側のパネルから Bluetooth デバイスを接続してください"
   start: "開始"
   remote_address: "リモートアドレス"
   enable_remote: "遠隔モードを開始する"
@@ -44,11 +44,14 @@ network_tab:
   connection_mode: "接続方式"
   mode_websocket: "WebSocket（アプリのQRコード）"
   mode_bluetooth: "Bluetooth 直接接続（V3 本体）"
+  mode_bluetooth_v2: "Bluetooth 直接接続（V2 本体・実験的）"
 
 bluetooth:
   title: "Bluetooth 直接接続"
+  title_v2: "Bluetooth 直接接続（V2・実験的）"
   scan: "デバイスをスキャン"
   scanning: "DG-LAB V3 デバイスをスキャン中…"
+  scanning_v2: "DG-LAB V2 デバイス（D-LAB ESTIM01）をスキャン中…"
   scan_failed: "スキャン失敗：{error}"
   found: "{count} 台のデバイスを検出しました。選択して接続してください"
   none_found: "デバイスが見つかりません。本体の電源と距離を確認してください"
@@ -74,6 +77,7 @@ bluetooth:
   limit_applied: "強度上限を書き込みました：A {a} / B {b}"
   limit_failed: "上限の書き込みに失敗：{error}"
   hint: "本体の Bluetooth を有効にしてスキャン・接続すると、OSC 制御が自動的に開始されます。"
+  hint_v2: "DG-LAB V2（D-LAB ESTIM01）実験的サポート：スキャンして接続すると OSC 制御が自動開始されます。V2 はバランス非対応のため上限はソフトウェア側で制限されます。"
 
 controller_tab:
   title: "コントローラー設定"

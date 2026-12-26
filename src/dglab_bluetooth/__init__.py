@@ -5,6 +5,7 @@
 
 from .channel_state import BluetoothChannelStateHandler
 from .client import BluetoothDGClient
+from .client_v2 import BluetoothDGClientV2
 from .controller import BluetoothController, BluetoothUnavailableError, bleak_available
 from .models import (
     B0Command,
@@ -27,6 +28,7 @@ from .protocol import BluetoothProtocol
 __all__ = [
     'BluetoothChannelStateHandler',
     'BluetoothDGClient',
+    'BluetoothDGClientV2',
     'BluetoothController',
     'BluetoothUnavailableError',
     'bleak_available',

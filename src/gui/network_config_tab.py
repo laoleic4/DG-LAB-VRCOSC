@@ -16,7 +16,7 @@ from pythonosc import osc_server, dispatcher, udp_client
 from i18n import translate as _, language_signals, LANGUAGES, get_current_language, set_language
 from osc_debug import OSCDebugDisplayManager
 from services.ogb_enabled_service import OGBEnabledService
-from dglab_bluetooth import BluetoothDGClient, bleak_available
+from dglab_bluetooth import BluetoothDGClient, BluetoothDGClientV2, bleak_available
 from gui.bluetooth_panel import BluetoothPanel
 
 import functools # Use the built-in functools module
@@ -61,6 +61,7 @@ class NetworkConfigTab(QWidget):
         )
         self.connection_mode_combo.addItem(str(_("network_tab.mode_websocket")), 'websocket')
         self.connection_mode_combo.addItem(str(_("network_tab.mode_bluetooth")), 'bluetooth')
+        self.connection_mode_combo.addItem(str(_("network_tab.mode_bluetooth_v2")), 'bluetooth_v2')
         saved_mode = self.main_window.settings.get('connection_mode', 'websocket')
         for i in range(self.connection_mode_combo.count()):
             if self.connection_mode_combo.itemData(i) == saved_mode:
@@ -170,14 +171,8 @@ class NetworkConfigTab(QWidget):
 
         self.network_config_group.setLayout(self.form_layout)
 
-        # 将网络配置组添加到左侧配置布局, 设置stretch=0
-        self.config_layout.addWidget(self.network_config_group, 0)
-
-        # 蓝牙直连面板（仅在蓝牙模式下可见）
-        self.bluetooth_panel = BluetoothPanel(self.main_window, self._create_bluetooth_client)
-        self.bluetooth_panel.on_client_ready = self._on_bluetooth_client_ready
-        self.bluetooth_panel.on_client_lost = self._on_bluetooth_client_lost
-        self.config_layout.addWidget(self.bluetooth_panel, 0)
+        # 将网络配置组添加到左侧配置布局，撑满左侧高度（与右侧等高）
+        self.config_layout.addWidget(self.network_config_group, 1)
 
         # 创建语言设置区域
         self.language_layout = QHBoxLayout()
@@ -202,29 +197,26 @@ class NetworkConfigTab(QWidget):
         self.language_layout.addWidget(self.language_combo)
         self.language_layout.addStretch()  # 添加弹性空间
 
-        # 将语言设置添加到配置布局
-        self.config_layout.addLayout(self.language_layout)
+        # 将左侧配置布局添加到内容布局（与右侧 1:1 分栏）
+        self.content_layout.addLayout(self.config_layout, 1)
 
-        # 将配置布局添加到内容布局
-        self.content_layout.addLayout(self.config_layout)
-        
-
-        # 二维码显示（右侧伸缩部分）
+        # 右侧区域：WebSocket 模式下显示二维码，蓝牙模式下显示蓝牙直连面板
         self.qrcode_label = QLabel(self)
-        self.content_layout.addWidget(self.qrcode_label)
-
-        # 将内容布局添加到主布局
-        self.main_layout.addLayout(self.content_layout)
         self.qrcode_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.qrcode_label.setAlignment(Qt.AlignCenter)  # 居中显示
-        self.content_layout.addWidget(self.qrcode_label, 1)  # stretch=1占据剩余空间
-
-        # 二维码标签的尺寸策略强化
-        self.qrcode_label.setSizePolicy(
-            QSizePolicy.Expanding,  # 水平策略：尽可能扩展
-            QSizePolicy.Expanding  # 垂直策略
-        )
         self.qrcode_label.setMinimumSize(300, 300)  # 设置最小可显示尺寸
+        self.content_layout.addWidget(self.qrcode_label, 1)
+
+        self.bluetooth_panel = BluetoothPanel(self.main_window, self._create_bluetooth_client)
+        self.bluetooth_panel.on_client_ready = self._on_bluetooth_client_ready
+        self.bluetooth_panel.on_client_lost = self._on_bluetooth_client_lost
+        self.bluetooth_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.bluetooth_panel.setMinimumSize(300, 300)
+        self.content_layout.addWidget(self.bluetooth_panel, 1)
+
+        # 将内容布局与底部语言设置添加到主布局，使左右两栏底边完全对齐
+        self.main_layout.addLayout(self.content_layout, 1)
+        self.main_layout.addLayout(self.language_layout)
 
         # Apply loaded settings to the UI components
         self.apply_settings_to_ui()
@@ -317,7 +309,7 @@ class NetworkConfigTab(QWidget):
 
     def _update_start_button(self):
         busy = self._server_is_busy()
-        bluetooth_mode = self._current_mode() == 'bluetooth'
+        bluetooth_mode = self._is_bluetooth_mode()
         remote_enabled = self.enable_remote_checkbox.isChecked()
         remote_address = self.remote_address_edit.text()
         valid = bluetooth_mode or (bool(self.ip_combobox.currentText()) and (
@@ -403,7 +395,7 @@ class NetworkConfigTab(QWidget):
         """启动连接（WebSocket 服务端或蓝牙直连）"""
         if self._server_is_busy():
             return
-        bluetooth_mode = self._current_mode() == 'bluetooth'
+        bluetooth_mode = self._is_bluetooth_mode()
         # 验证远程地址（如果启用，仅 WebSocket 模式）
         if not bluetooth_mode and self.enable_remote_checkbox.isChecked():
             remote_address = self.remote_address_edit.text()
@@ -443,7 +435,7 @@ class NetworkConfigTab(QWidget):
         controller = None
         osc_client = None
         try:
-            if self._current_mode() == 'bluetooth':
+            if self._is_bluetooth_mode():
                 # 蓝牙模式的清理在 run_bluetooth_mode 内部完成，
                 # 这里不把 controller 回填到局部变量，避免 finally 重复关闭。
                 await self.run_bluetooth_mode(osc_port)
@@ -545,8 +537,11 @@ class NetworkConfigTab(QWidget):
     # ============ 连接模式：WebSocket / 蓝牙直连 ============
 
     def _current_mode(self) -> str:
-        """当前连接方式：'websocket' 或 'bluetooth'"""
+        """当前连接方式：'websocket'、'bluetooth'（V3）或 'bluetooth_v2'（V2）"""
         return self.connection_mode_combo.currentData() or 'websocket'
+
+    def _is_bluetooth_mode(self) -> bool:
+        return self._current_mode() in ('bluetooth', 'bluetooth_v2')
 
     def on_connection_mode_changed(self, _index=None):
         """切换连接方式时更新可见控件并保存设置"""
@@ -557,13 +552,16 @@ class NetworkConfigTab(QWidget):
         self.refresh_osc_status()
 
     def _offline_status_text(self) -> str:
-        if self._current_mode() == 'bluetooth':
+        if self._is_bluetooth_mode():
             return str(_("network_tab.offline_bluetooth"))
         return str(_("network_tab.offline"))
 
     def _update_mode_visibility(self):
         """蓝牙模式下隐藏 WebSocket 专属控件，WebSocket 模式下隐藏蓝牙面板"""
-        bluetooth_mode = self._current_mode() == 'bluetooth'
+        mode = self._current_mode()
+        bluetooth_mode = mode in ('bluetooth', 'bluetooth_v2')
+        if bluetooth_mode:
+            self.bluetooth_panel.set_protocol_version('v2' if mode == 'bluetooth_v2' else 'v3')
         self.bluetooth_panel.setVisible(bluetooth_mode)
         self.qrcode_label.setVisible(not bluetooth_mode)
         # 蓝牙模式下由下方「连接设备」一步启动 OSC 与控制器，不再显示重复的绿色连接按钮
@@ -783,16 +781,19 @@ class NetworkConfigTab(QWidget):
     def auto_connect_bluetooth_on_startup(self) -> bool:
         """如果处于蓝牙模式且开启了“启动时自动连接”并记住过设备，则自动启动并连接"""
         settings = getattr(self.main_window, 'settings', {}) or {}
-        if self._current_mode() != 'bluetooth':
+        mode = self._current_mode()
+        if mode not in ('bluetooth', 'bluetooth_v2'):
             return False
         if not settings.get('bluetooth_auto_connect', False):
             return False
-        if not settings.get('bluetooth_address'):
+        addr_key = 'bluetooth_v2_address' if mode == 'bluetooth_v2' else 'bluetooth_address'
+        name_key = 'bluetooth_v2_name' if mode == 'bluetooth_v2' else 'bluetooth_name'
+        if not settings.get(addr_key):
             return False
         if not bleak_available():
             logger.warning("已启用启动自动连接，但未安装 bleak，跳过")
             return False
-        logger.info(f"启动时自动连接上次蓝牙设备: {settings.get('bluetooth_name') or settings.get('bluetooth_address')}")
+        logger.info(f"启动时自动连接上次蓝牙设备: {settings.get(name_key) or settings.get(addr_key)}")
         if not self._server_is_busy():
             self.start_server()
         self.bluetooth_panel.connect_device()
@@ -806,9 +807,10 @@ class NetworkConfigTab(QWidget):
         event.set()
 
     def _create_bluetooth_client(self):
-        """由面板或蓝牙模式创建 pydglab 兼容的蓝牙客户端"""
+        """由面板或蓝牙模式创建 pydglab 兼容的蓝牙客户端（按当前模式分流 V3 / V2）"""
         settings = self.main_window.settings
-        return BluetoothDGClient(
+        client_cls = BluetoothDGClientV2 if self._current_mode() == 'bluetooth_v2' else BluetoothDGClient
+        return client_cls(
             limits_a=int(settings.get('bluetooth_limit_a', 200)),
             limits_b=int(settings.get('bluetooth_limit_b', 200)),
             freq_balance=int(settings.get('bluetooth_freq_balance', 100)),
@@ -820,14 +822,14 @@ class NetworkConfigTab(QWidget):
         event = getattr(self, '_bluetooth_connected_event', None)
         if event is not None:
             event.set()
-        if self._current_mode() == 'bluetooth' and not self._server_is_busy():
+        if self._current_mode() in ('bluetooth', 'bluetooth_v2') and not self._server_is_busy():
             logger.info("蓝牙设备已连接，自动启动 OSC 服务与控制器")
             self.start_server()
 
     async def _on_bluetooth_client_lost(self):
         """用户手动断开蓝牙：停止蓝牙控制循环并释放 OSC 服务，以便重新切换连接方式"""
         self._mark_bluetooth_online(False)
-        if self._server_is_busy() and self._current_mode() == 'bluetooth':
+        if self._server_is_busy() and self._current_mode() in ('bluetooth', 'bluetooth_v2'):
             logger.info("手动断开蓝牙，停止 OSC 服务并解锁连接方式切换")
             self._server_task.cancel()
 
@@ -1107,6 +1109,7 @@ class NetworkConfigTab(QWidget):
         # 更新连接方式下拉框文本
         self.connection_mode_combo.setItemText(0, str(_("network_tab.mode_websocket")))
         self.connection_mode_combo.setItemText(1, str(_("network_tab.mode_bluetooth")))
+        self.connection_mode_combo.setItemText(2, str(_("network_tab.mode_bluetooth_v2")))
         self.bluetooth_panel.update_ui_texts()
         self._update_mode_visibility()
 

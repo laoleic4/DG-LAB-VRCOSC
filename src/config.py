@@ -36,10 +36,12 @@ DEFAULT_SETTINGS = {
     'auto_update': True,
     # 全局急停快捷键（格式如 Ctrl+Alt+F12），窗口不在前台时也有效
     'emergency_hotkey': 'Ctrl+Alt+F12',
-    # 连接方式：'websocket'（DG-Lab App 扫码）或 'bluetooth'（直连脉冲主机）
+    # 连接方式：'websocket'（DG-Lab App 扫码）、'bluetooth'（V3 蓝牙直连）或 'bluetooth_v2'（V2 蓝牙直连）
     'connection_mode': 'websocket',
     'bluetooth_address': '',
     'bluetooth_name': '',
+    'bluetooth_v2_address': '',
+    'bluetooth_v2_name': '',
     'bluetooth_auto_connect': False,
     'bluetooth_auto_reconnect': True,
     'bluetooth_limit_a': 200,

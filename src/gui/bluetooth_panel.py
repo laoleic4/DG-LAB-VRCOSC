@@ -50,6 +50,7 @@ class BluetoothPanel(QGroupBox):
         self._reconnect_task: Optional[asyncio.Task] = None
         self._manual_disconnect = False
         self._low_battery_warned = False
+        self._protocol_version: str = 'v3'
 
         # 外部回调（由 NetworkConfigTab 设置）
         self.on_client_ready: Optional[Callable[[object], Awaitable[None]]] = None
@@ -59,7 +60,7 @@ class BluetoothPanel(QGroupBox):
 
         device_row = QHBoxLayout()
         self.device_combo = QComboBox()
-        self.device_combo.setMinimumWidth(260)
+        self.device_combo.setMinimumWidth(180)
         device_row.addWidget(self.device_combo, 1)
 
         self.scan_button = QPushButton(str(_("bluetooth.scan")))
@@ -74,25 +75,27 @@ class BluetoothPanel(QGroupBox):
             "QPushButton:disabled { background-color: #cccccc; color: #666666; }"
         )
         self.connect_button.clicked.connect(self.connect_device)
-        action_row.addWidget(self.connect_button)
+        action_row.addWidget(self.connect_button, 1)
 
         self.disconnect_button = QPushButton(str(_("bluetooth.disconnect")))
         self.disconnect_button.setEnabled(False)
         self.disconnect_button.clicked.connect(self.disconnect_device)
-        action_row.addWidget(self.disconnect_button)
+        action_row.addWidget(self.disconnect_button, 1)
+        layout.addLayout(action_row)
 
+        auto_row = QHBoxLayout()
         self.auto_reconnect_checkbox = QCheckBox(str(_("bluetooth.auto_reconnect")))
         settings = getattr(main_window, 'settings', {}) or {}
         self.auto_reconnect_checkbox.setChecked(bool(settings.get('bluetooth_auto_reconnect', True)))
         self.auto_reconnect_checkbox.toggled.connect(self._on_auto_reconnect_toggled)
-        action_row.addWidget(self.auto_reconnect_checkbox)
+        auto_row.addWidget(self.auto_reconnect_checkbox)
 
         self.auto_connect_checkbox = QCheckBox(str(_("bluetooth.auto_connect")))
         self.auto_connect_checkbox.setChecked(bool(settings.get('bluetooth_auto_connect', False)))
         self.auto_connect_checkbox.toggled.connect(self._on_auto_connect_toggled)
-        action_row.addWidget(self.auto_connect_checkbox)
-        action_row.addStretch()
-        layout.addLayout(action_row)
+        auto_row.addWidget(self.auto_connect_checkbox)
+        auto_row.addStretch()
+        layout.addLayout(auto_row)
 
         info_row = QHBoxLayout()
         self.status_label = QLabel(str(_("bluetooth.disconnected")))
@@ -144,6 +147,7 @@ class BluetoothPanel(QGroupBox):
         self.hint_label.setWordWrap(True)
         self.hint_label.setStyleSheet("color: gray;")
         layout.addWidget(self.hint_label)
+        layout.addStretch()
 
         self.setLayout(layout)
         self._restore_last_device(settings)
@@ -181,12 +185,44 @@ class BluetoothPanel(QGroupBox):
         else:
             self.status_label.setStyleSheet("color: red;")
 
+    def set_protocol_version(self, version: str) -> None:
+        """切换蓝牙协议版本（'v3' 或 'v2'），未连接时重置缓存客户端并刷新对应记忆设备与可见控件"""
+        version = 'v2' if version == 'v2' else 'v3'
+        changed = version != self._protocol_version
+        self._protocol_version = version
+
+        is_v2 = version == 'v2'
+        for w in (
+            self.freq_balance_label,
+            self.freq_balance_spinbox,
+            self.strength_balance_label,
+            self.strength_balance_spinbox,
+        ):
+            w.setVisible(not is_v2)
+
+        if changed:
+            if self._client is not None and not getattr(self._client, 'is_connected', False):
+                self._client = None
+            self._devices = []
+            self.device_combo.clear()
+            settings = getattr(self.main_window, 'settings', {}) or {}
+            self._restore_last_device(settings)
+            self._set_status(str(_("bluetooth.disconnected")))
+
+        self.update_ui_texts()
+
+    def _device_setting_keys(self) -> tuple[str, str, str]:
+        if self._protocol_version == 'v2':
+            return ('bluetooth_v2_address', 'bluetooth_v2_name', 'D-LAB ESTIM01')
+        return ('bluetooth_address', 'bluetooth_name', 'DG-LAB V3')
+
     def _restore_last_device(self, settings: dict) -> None:
         """启动时预填上次连接的蓝牙设备，方便直接点击连接"""
-        address = settings.get('bluetooth_address')
+        addr_key, name_key, default_name = self._device_setting_keys()
+        address = settings.get(addr_key)
         if not address:
             return
-        name = settings.get('bluetooth_name') or 'DG-LAB V3'
+        name = settings.get(name_key) or default_name
         device = {'name': name, 'address': address}
         self._devices = [device]
         self.device_combo.addItem(_device_label(device))
@@ -237,7 +273,8 @@ class BluetoothPanel(QGroupBox):
             return
         self._task = loop.create_task(self._scan_task())
         self._task.add_done_callback(self._task_done)
-        self._set_status(str(_("bluetooth.scanning")))
+        scan_key = "bluetooth.scanning_v2" if self._protocol_version == 'v2' else "bluetooth.scanning"
+        self._set_status(str(_(scan_key)))
         self._refresh_buttons()
 
     async def _scan_task(self) -> None:
@@ -302,8 +339,9 @@ class BluetoothPanel(QGroupBox):
         if isinstance(device, dict):
             settings = getattr(self.main_window, 'settings', None)
             if settings is not None:
-                settings['bluetooth_address'] = device['address']
-                settings['bluetooth_name'] = device['name']
+                addr_key, name_key, _default_name = self._device_setting_keys()
+                settings[addr_key] = device['address']
+                settings[name_key] = device['name']
                 from config import save_settings
                 save_settings(settings)
         if self.on_client_ready:
@@ -427,8 +465,9 @@ class BluetoothPanel(QGroupBox):
     async def _auto_reconnect_loop(self) -> None:
         """意外断线后按间隔尝试重连上次设备"""
         settings = getattr(self.main_window, 'settings', {}) or {}
-        address = settings.get('bluetooth_address')
-        device = {'name': settings.get('bluetooth_name') or 'DG-LAB V3', 'address': address} if address else None
+        addr_key, name_key, default_name = self._device_setting_keys()
+        address = settings.get(addr_key)
+        device = {'name': settings.get(name_key) or default_name, 'address': address} if address else None
         try:
             while not self._manual_disconnect and self.auto_reconnect_checkbox.isChecked():
                 client = self._client
@@ -467,7 +506,8 @@ class BluetoothPanel(QGroupBox):
         self._refresh_buttons()
 
     def update_ui_texts(self) -> None:
-        self.setTitle(str(_("bluetooth.title")))
+        is_v2 = self._protocol_version == 'v2'
+        self.setTitle(str(_("bluetooth.title_v2" if is_v2 else "bluetooth.title")))
         self.scan_button.setText(str(_("bluetooth.scan")))
         self.connect_button.setText(str(_("bluetooth.connect")))
         self.disconnect_button.setText(str(_("bluetooth.disconnect")))
@@ -481,7 +521,7 @@ class BluetoothPanel(QGroupBox):
         if not bleak_available():
             self.hint_label.setText(str(_("bluetooth.missing_dependency")))
         else:
-            self.hint_label.setText(str(_("bluetooth.hint")))
+            self.hint_label.setText(str(_("bluetooth.hint_v2" if is_v2 else "bluetooth.hint")))
         battery = getattr(self._client, 'battery_level', 0) if self._client else 0
         self.battery_label.setText(
             f"{_('bluetooth.battery')}: {battery}%" if battery else f"{_('bluetooth.battery')}: --"
