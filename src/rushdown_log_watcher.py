@@ -315,6 +315,49 @@ def parse_rushdown_line(
             data={"state": "run_end", "wave": 0, "boss": False},
         )
 
+    # 11. 重击命中: plr hit.big ... zed=Z10 atk=chainsawStab dmg=48.5 ... hp=0
+    if body.startswith("plr hit.big "):
+        kv = _extract_kv(body)
+        return RushdownEvent(
+            kind="big_hit",
+            data={
+                "zed": kv.get("zed", ""),
+                "atk": kv.get("atk", ""),
+                "dmg": _parse_float(kv.get("dmg")),
+                "hp": _parse_float(kv.get("hp")) if "hp" in kv else None,
+            },
+        )
+
+    # 12. 近战弹反成功: blk parry how=box z=44 t=Z06 w=W101 ...
+    if body.startswith("blk parry "):
+        kv = _extract_kv(body)
+        return RushdownEvent(
+            kind="parry",
+            data={"zed": kv.get("t", ""), "weapon": kv.get("w", "")},
+        )
+
+    # 13. 普通僵尸抓取开始/结束: lab4 grab start / lab4 grab end
+    if body.startswith("lab4 grab start"):
+        kv = _extract_kv(body)
+        return RushdownEvent(kind="grab", data={"active": True, "hold": _parse_float(kv.get("hold"))})
+
+    if body.startswith(("lab4 grab end", "lab4 grab out")):
+        return RushdownEvent(kind="grab", data={"active": False})
+
+    # 14. 新局开始血量重置: lab4 run start hp=100
+    if body.startswith("lab4 run start"):
+        kv = _extract_kv(body)
+        return RushdownEvent(kind="run_hp", data={"hp": _parse_float(kv.get("hp"), default=100.0)})
+
+    # 15. 队友倒地: lab4 teammate down slot=0 ...
+    if body.startswith("lab4 teammate down"):
+        kv = _extract_kv(body)
+        return RushdownEvent(kind="teammate_down", data={"slot": _parse_int(kv.get("slot"), default=-1)})
+
+    # 16. 手雷近距耳鸣: gren2 ear ring gap=15
+    if body.startswith("gren2 ear ring"):
+        return RushdownEvent(kind="ear_ring", data={})
+
     return None
 
 
@@ -550,7 +593,9 @@ class RushdownLogWatcher(QObject):
                     self._emit_watching_status()
             elif event.kind == "wave":
                 self.current_wave = event.data.get("wave", self.current_wave)
-            elif not self.in_rushdown and event.kind in ("hit", "death", "heal", "ride"):
+            elif not self.in_rushdown and event.kind in (
+                "hit", "big_hit", "death", "heal", "ride", "grab", "parry", "run_hp",
+            ):
                 # 兜底：若用户先开了软件后切房日志未抓到，收到 [GiboKF] 实战事件自动激活
                 self.in_rushdown = True
                 self._emit_watching_status()

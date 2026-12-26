@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from command_types import CommandType
 from i18n import translate as _
+from pulse_data import PULSE_NAME
 from pydglab_ws import Channel, StrengthOperationType
 from rushdown_log_watcher import RushdownEvent, RushdownLogWatcher
 
@@ -29,6 +30,21 @@ _RESEND = -1
 
 # 无方向性的持续/范围伤害来源（总是作用于全部所选通道）
 _OMNI_SOURCES = frozenset({"burn", "gas", "bleed"})
+
+# 按伤害类型自动切换的内置波形名称映射
+_SOURCE_WAVEFORM_MAP = {
+    "zed": "连击",
+    "fire": "波浪涟漪",
+    "burn": "波浪涟漪",
+    "gas": "颗粒摩擦",
+    "sonic": "快速按捏",
+    "boom": "压缩",
+    "big_hit": "压缩",
+    "armor_break": "压缩",
+    "bleed": "心跳节奏",
+}
+
+_RUSHDOWN_OSC_PREFIX = "/avatar/parameters/DGLAB/RUSHDOWN"
 
 
 class RushdownTab(QWidget):
@@ -80,7 +96,7 @@ class RushdownTab(QWidget):
         self.info_row_layout.addStretch()
         self.damage_layout.addRow(self.info_row_layout)
 
-        # 作用通道 + 特色开关
+        # 作用通道 + 核心玩法开关（第 1 排）
         self.channel_layout = QHBoxLayout()
         self.channel_a_checkbox = QCheckBox("A")
         self.channel_a_checkbox.setChecked(True)
@@ -88,20 +104,45 @@ class RushdownTab(QWidget):
         self.channel_b_checkbox.setChecked(False)
         self.directional_checkbox = QCheckBox(_("rushdown_tab.directional"))
         self.directional_checkbox.setChecked(False)
+        self.damage_waveform_checkbox = QCheckBox(_("rushdown_tab.damage_waveform"))
+        self.damage_waveform_checkbox.setChecked(False)
         self.heal_reduces_checkbox = QCheckBox(_("rushdown_tab.heal_reduces"))
         self.heal_reduces_checkbox.setChecked(True)
-        self.ride_boost_checkbox = QCheckBox(_("rushdown_tab.ride_boost"))
-        self.ride_boost_checkbox.setChecked(True)
+        self.parry_reduces_checkbox = QCheckBox(_("rushdown_tab.parry_reduces"))
+        self.parry_reduces_checkbox.setChecked(True)
 
         self.channel_layout.addWidget(self.channel_a_checkbox)
         self.channel_layout.addWidget(self.channel_b_checkbox)
         self.channel_layout.addSpacing(12)
         self.channel_layout.addWidget(self.directional_checkbox)
+        self.channel_layout.addWidget(self.damage_waveform_checkbox)
         self.channel_layout.addWidget(self.heal_reduces_checkbox)
-        self.channel_layout.addWidget(self.ride_boost_checkbox)
+        self.channel_layout.addWidget(self.parry_reduces_checkbox)
         self.channel_layout.addStretch()
         self.channels_row_label = QLabel(_("rushdown_tab.channels") + ":")
         self.damage_layout.addRow(self.channels_row_label, self.channel_layout)
+
+        # 特殊事件 & OSC 同步开关（第 2 排）
+        self.extra_options_layout = QHBoxLayout()
+        self.ride_boost_checkbox = QCheckBox(_("rushdown_tab.ride_boost"))
+        self.ride_boost_checkbox.setChecked(True)
+        self.armor_break_checkbox = QCheckBox(_("rushdown_tab.armor_break"))
+        self.armor_break_checkbox.setChecked(True)
+        self.teammate_down_checkbox = QCheckBox(_("rushdown_tab.teammate_down"))
+        self.teammate_down_checkbox.setChecked(False)
+        self.ear_ring_checkbox = QCheckBox(_("rushdown_tab.ear_ring"))
+        self.ear_ring_checkbox.setChecked(False)
+        self.osc_sync_checkbox = QCheckBox(_("rushdown_tab.osc_sync"))
+        self.osc_sync_checkbox.setChecked(False)
+
+        self.extra_options_layout.addWidget(self.ride_boost_checkbox)
+        self.extra_options_layout.addWidget(self.armor_break_checkbox)
+        self.extra_options_layout.addWidget(self.teammate_down_checkbox)
+        self.extra_options_layout.addWidget(self.ear_ring_checkbox)
+        self.extra_options_layout.addWidget(self.osc_sync_checkbox)
+        self.extra_options_layout.addStretch()
+        self.extra_options_row_label = QLabel(_("rushdown_tab.extra_options") + ":")
+        self.damage_layout.addRow(self.extra_options_row_label, self.extra_options_layout)
 
         # 累计伤害进度条
         self.damage_progress_bar = QProgressBar()
@@ -181,7 +222,10 @@ class RushdownTab(QWidget):
         self._last_sent = {Channel.A: None, Channel.B: None}
         self._death_penalty_task = None
         self._riding = False
+        self._grabbed = False
         self._last_primary_hit_ts = 0.0
+        self._last_ear_ring_ts = 0.0
+        self._last_osc_values = {}
 
         # 恢复持久化设置后再连接信号
         self.restore_persisted_settings()
@@ -218,10 +262,17 @@ class RushdownTab(QWidget):
             self.channel_a_checkbox,
             self.channel_b_checkbox,
             self.directional_checkbox,
+            self.damage_waveform_checkbox,
             self.heal_reduces_checkbox,
+            self.parry_reduces_checkbox,
             self.ride_boost_checkbox,
+            self.armor_break_checkbox,
+            self.teammate_down_checkbox,
+            self.ear_ring_checkbox,
+            self.osc_sync_checkbox,
         ):
             cb.toggled.connect(self._schedule_persist)
+        self.osc_sync_checkbox.toggled.connect(lambda _checked: self._sync_rushdown_osc())
 
         # 每秒伤害衰减定时器
         self.damage_timer = QTimer(self)
@@ -258,8 +309,14 @@ class RushdownTab(QWidget):
             ("channel_a", self.channel_a_checkbox),
             ("channel_b", self.channel_b_checkbox),
             ("directional", self.directional_checkbox),
+            ("damage_waveform", self.damage_waveform_checkbox),
             ("heal_reduces", self.heal_reduces_checkbox),
+            ("parry_reduces", self.parry_reduces_checkbox),
             ("ride_boost", self.ride_boost_checkbox),
+            ("armor_break", self.armor_break_checkbox),
+            ("teammate_down", self.teammate_down_checkbox),
+            ("ear_ring", self.ear_ring_checkbox),
+            ("osc_sync", self.osc_sync_checkbox),
         ):
             if isinstance(saved.get(key), bool):
                 checkbox.setChecked(saved[key])
@@ -278,8 +335,14 @@ class RushdownTab(QWidget):
                 "channel_a": self.channel_a_checkbox.isChecked(),
                 "channel_b": self.channel_b_checkbox.isChecked(),
                 "directional": self.directional_checkbox.isChecked(),
+                "damage_waveform": self.damage_waveform_checkbox.isChecked(),
                 "heal_reduces": self.heal_reduces_checkbox.isChecked(),
+                "parry_reduces": self.parry_reduces_checkbox.isChecked(),
                 "ride_boost": self.ride_boost_checkbox.isChecked(),
+                "armor_break": self.armor_break_checkbox.isChecked(),
+                "teammate_down": self.teammate_down_checkbox.isChecked(),
+                "ear_ring": self.ear_ring_checkbox.isChecked(),
+                "osc_sync": self.osc_sync_checkbox.isChecked(),
             }
             if hasattr(self.main_window, "save_settings"):
                 self.main_window.save_settings()
@@ -330,10 +393,16 @@ class RushdownTab(QWidget):
         )
         hp_str = "--" if self._current_hp is None else f"{max(0, int(round(self._current_hp)))}"
         arm_str = "--" if self._current_armor is None else f"{max(0, int(round(self._current_armor)))}"
-        ride_suffix = f"  [{_('rushdown_tab.riding')}]" if self._riding else ""
-        self.vitals_label.setText(f"HP: {hp_str}  |  Armor: {arm_str}{ride_suffix}")
+        tags = []
+        if self._riding:
+            tags.append(_("rushdown_tab.riding"))
+        if self._grabbed:
+            tags.append(_("rushdown_tab.grabbed"))
+        tag_suffix = f"  [{' / '.join(tags)}]" if tags else ""
+        self.vitals_label.setText(f"HP: {hp_str}  |  Armor: {arm_str}{tag_suffix}")
         hit_text = self._last_hit_text or "-"
         self.last_hit_label.setText(f"{_('rushdown_tab.last_hit')}: {hit_text}")
+        self._sync_rushdown_osc()
 
     def _sync_progress_bar(self):
         channels = self.target_channels()
@@ -342,6 +411,51 @@ class RushdownTab(QWidget):
         else:
             peak = max(self._damage.values())
         self.damage_progress_bar.setValue(int(round(max(0.0, min(100.0, peak)))))
+        self._sync_rushdown_osc()
+
+    def _sync_rushdown_osc(self):
+        """将当前 RUSHDOWN 游戏状态同步为 VRChat Avatar OSC 参数（仅在值变化时发送，不碰 ChatBox）"""
+        if not getattr(self, "osc_sync_checkbox", None) or not self.osc_sync_checkbox.isChecked():
+            return
+        controller = getattr(self.main_window, "controller", None)
+        osc_client = getattr(controller, "osc_client", None) if controller is not None else None
+        if osc_client is None:
+            return
+
+        hp_norm = 0.0 if self._current_hp is None else round(max(0.0, min(1.0, self._current_hp / 100.0)), 4)
+        dmg_norm = round(self.damage_progress_bar.value() / 100.0, 4)
+        payload = {
+            f"{_RUSHDOWN_OSC_PREFIX}/InWorld": bool(self._watcher_state == "watching_active"),
+            f"{_RUSHDOWN_OSC_PREFIX}/Wave": max(0, min(255, int(self._current_wave))),
+            f"{_RUSHDOWN_OSC_PREFIX}/Boss": bool(self._is_boss_wave),
+            f"{_RUSHDOWN_OSC_PREFIX}/HP": hp_norm,
+            f"{_RUSHDOWN_OSC_PREFIX}/Damage": dmg_norm,
+        }
+        for address, value in payload.items():
+            if self._last_osc_values.get(address) == value:
+                continue
+            try:
+                osc_client.send_message(address, value)
+                self._last_osc_values[address] = value
+            except Exception as e:
+                logger.debug(f"RUSHDOWN OSC 参数发送失败 {address}: {e}")
+
+    def _apply_source_waveform(self, src: str, channels):
+        """按伤害类型切换所选通道的内置波形"""
+        if not self.damage_waveform_checkbox.isChecked():
+            return
+        controller = self._active_controller()
+        if controller is None or not hasattr(controller, "set_pulse_data"):
+            return
+        pulse_name = _SOURCE_WAVEFORM_MAP.get(src)
+        if not pulse_name:
+            return
+        try:
+            pulse_index = PULSE_NAME.index(pulse_name)
+        except ValueError:
+            return
+        for ch in channels:
+            asyncio.ensure_future(controller.set_pulse_data(1, ch, pulse_index))
 
     def show_tooltip(self, slider):
         value = slider.value()
@@ -467,6 +581,8 @@ class RushdownTab(QWidget):
         self.damage_timer.stop()
         self._cancel_death_penalty()
         self._riding = False
+        self._grabbed = False
+        self._last_osc_values.clear()
         self.reset_damage(force=True)
         self._last_sent = {Channel.A: None, Channel.B: None}
         self._refresh_info_labels()
@@ -495,6 +611,7 @@ class RushdownTab(QWidget):
                 # 离开 RUSHDOWN 地图：立即取消死亡惩罚并归零
                 self._cancel_death_penalty()
                 self._riding = False
+                self._grabbed = False
                 self.reset_damage(force=True)
                 self._current_hp = None
                 self._current_armor = None
@@ -509,11 +626,21 @@ class RushdownTab(QWidget):
             self._refresh_info_labels()
             return
 
+        if kind == "run_hp":
+            self._current_hp = float(data.get("hp", 100.0))
+            self._current_armor = 0.0
+            self._riding = False
+            self._grabbed = False
+            self._last_hit_text = ""
+            self._refresh_info_labels()
+            return
+
         if kind == "wave":
             self._current_wave = data.get("wave", self._current_wave)
             self._is_boss_wave = bool(data.get("boss", False))
             if data.get("state") == "run_end":
                 self._riding = False
+                self._grabbed = False
                 if not self.death_penalty_active:
                     self.reset_damage()
             self._refresh_info_labels()
@@ -529,14 +656,46 @@ class RushdownTab(QWidget):
             dmg = float(data.get("dmg", 0.0))
             src = str(data.get("src", "unknown"))
             yaw = data.get("yaw")
+            prev_armor = self._current_armor
+            new_armor = data.get("armor", self._current_armor)
             self._current_hp = data.get("hp", self._current_hp)
-            self._current_armor = data.get("armor", self._current_armor)
-            self._last_hit_text = f"{src} -{dmg:.1f}"
+            self._current_armor = new_armor
+
+            armor_broken = (
+                self.armor_break_checkbox.isChecked()
+                and prev_armor is not None
+                and prev_armor > 0
+                and new_armor is not None
+                and new_armor <= 0
+            )
+            self._last_hit_text = (
+                f"{src} -{dmg:.1f} ({_('rushdown_tab.armor_broken')})"
+                if armor_broken
+                else f"{src} -{dmg:.1f}"
+            )
             self._refresh_info_labels()
 
             scaled = dmg * (self.damage_scale_slider.value() / 100.0)
+            if armor_broken:
+                scaled += 15.0
             channels = self.resolve_hit_channels(yaw, src)
+            self._apply_source_waveform("armor_break" if armor_broken else src, channels)
             self.accumulate_damage(scaled, channels=channels)
+            return
+
+        if kind == "big_hit":
+            atk = data.get("atk") or data.get("zed") or "heavy"
+            dmg = float(data.get("dmg", 0.0))
+            self._last_hit_text = f"BIG {atk} -{dmg:.1f}"
+            self._refresh_info_labels()
+            self._apply_source_waveform("big_hit", self.target_channels())
+            return
+
+        if kind == "parry":
+            self._last_hit_text = _("rushdown_tab.parry_ok")
+            self._refresh_info_labels()
+            if self.parry_reduces_checkbox.isChecked() and not self.death_penalty_active:
+                self._reduce_channels_by(12.0)
             return
 
         if kind == "heal":
@@ -546,15 +705,7 @@ class RushdownTab(QWidget):
             self._refresh_info_labels()
             if self.heal_reduces_checkbox.isChecked() and add > 0 and not self.death_penalty_active:
                 reduce_amount = add * (self.damage_scale_slider.value() / 100.0)
-                changed = False
-                for ch in self.target_channels():
-                    new_val = max(0.0, self._damage[ch] - reduce_amount)
-                    if new_val != self._damage[ch]:
-                        self._damage[ch] = new_val
-                        changed = True
-                if changed:
-                    self._sync_progress_bar()
-                    self._apply_damage_strength()
+                self._reduce_channels_by(reduce_amount)
             return
 
         if kind == "ride":
@@ -573,8 +724,34 @@ class RushdownTab(QWidget):
                     self._refresh_info_labels()
             return
 
+        if kind == "grab":
+            active = bool(data.get("active", False))
+            self._grabbed = active
+            self._refresh_info_labels()
+            if active and self.ride_boost_checkbox.isChecked():
+                self.accumulate_damage(8.0, channels=self.target_channels())
+            return
+
+        if kind == "teammate_down":
+            if self.teammate_down_checkbox.isChecked():
+                self._last_hit_text = _("rushdown_tab.teammate_down_hit")
+                self._refresh_info_labels()
+                self.accumulate_damage(12.0, channels=self.target_channels())
+            return
+
+        if kind == "ear_ring":
+            if self.ear_ring_checkbox.isChecked():
+                now = time.monotonic()
+                if (now - self._last_ear_ring_ts) >= 1.5:
+                    self._last_ear_ring_ts = now
+                    self._last_hit_text = _("rushdown_tab.ear_ring_hit")
+                    self._refresh_info_labels()
+                    self.accumulate_damage(8.0, channels=self.target_channels())
+            return
+
         if kind == "death":
             self._riding = False
+            self._grabbed = False
             self._current_hp = 0.0
             self._refresh_info_labels()
             self.start_death_penalty()
@@ -582,11 +759,25 @@ class RushdownTab(QWidget):
 
         if kind == "revive":
             self._riding = False
+            self._grabbed = False
             if data.get("hp") is not None:
                 self._current_hp = data["hp"]
             self._refresh_info_labels()
             if not self.death_penalty_active:
                 self.reset_damage()
+
+    def _reduce_channels_by(self, amount: float):
+        if amount <= 0:
+            return
+        changed = False
+        for ch in self.target_channels():
+            new_val = max(0.0, self._damage[ch] - amount)
+            if new_val != self._damage[ch]:
+                self._damage[ch] = new_val
+                changed = True
+        if changed:
+            self._sync_progress_bar()
+            self._apply_damage_strength()
 
     # ==================== 伤害累计与衰减 ====================
 
@@ -602,8 +793,10 @@ class RushdownTab(QWidget):
         self._apply_damage_strength()
 
     def reduce_damage(self):
-        """每秒按设定值衰减累计伤害（被 Boss 扑倒期间暂停衰减）"""
-        if self.death_penalty_active or (self._riding and self.ride_boost_checkbox.isChecked()):
+        """每秒按设定值衰减累计伤害（被 Boss 扑倒或僵尸抓取期间暂停衰减）"""
+        if self.death_penalty_active or (
+            (self._riding or self._grabbed) and self.ride_boost_checkbox.isChecked()
+        ):
             return
         step = float(self.damage_reduction_slider.value())
         if step <= 0:
@@ -676,6 +869,7 @@ class RushdownTab(QWidget):
         """急停：取消死亡惩罚、清零累计伤害并释放通道接管"""
         self._cancel_death_penalty()
         self._riding = False
+        self._grabbed = False
         self._damage = {Channel.A: 0.0, Channel.B: 0.0}
         self._last_sent = {Channel.A: None, Channel.B: None}
         self._sync_progress_bar()
@@ -688,8 +882,15 @@ class RushdownTab(QWidget):
         self.enable_checkbox.setText(_("rushdown_tab.enable"))
         self.channels_row_label.setText(_("rushdown_tab.channels") + ":")
         self.directional_checkbox.setText(_("rushdown_tab.directional"))
+        self.damage_waveform_checkbox.setText(_("rushdown_tab.damage_waveform"))
         self.heal_reduces_checkbox.setText(_("rushdown_tab.heal_reduces"))
+        self.parry_reduces_checkbox.setText(_("rushdown_tab.parry_reduces"))
+        self.extra_options_row_label.setText(_("rushdown_tab.extra_options") + ":")
         self.ride_boost_checkbox.setText(_("rushdown_tab.ride_boost"))
+        self.armor_break_checkbox.setText(_("rushdown_tab.armor_break"))
+        self.teammate_down_checkbox.setText(_("rushdown_tab.teammate_down"))
+        self.ear_ring_checkbox.setText(_("rushdown_tab.ear_ring"))
+        self.osc_sync_checkbox.setText(_("rushdown_tab.osc_sync"))
         self.accumulated_row_label.setText(_("rushdown_tab.accumulated_damage") + ":")
         self.penalty_time_row_label.setText(_("rushdown_tab.death_penalty_time") + ":")
         self._update_slider_labels()

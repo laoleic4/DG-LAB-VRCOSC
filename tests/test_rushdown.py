@@ -35,6 +35,7 @@ def qapp():
 
 
 def _make_fake_main_window(settings=None, online=True, a_limit=100, b_limit=100):
+    osc_messages = []
     controller = SimpleNamespace(
         last_strength=SimpleNamespace(a=0, b=0, a_limit=a_limit, b_limit=b_limit),
         emergency_active=False,
@@ -43,6 +44,9 @@ def _make_fake_main_window(settings=None, online=True, a_limit=100, b_limit=100)
         channel_limit=lambda ch: a_limit if ch == Channel.A else b_limit,
         add_command=AsyncMock(return_value=True),
         handle_ton_death=AsyncMock(return_value=None),
+        set_pulse_data=AsyncMock(return_value=None),
+        osc_client=SimpleNamespace(send_message=lambda addr, val: osc_messages.append((addr, val))),
+        _osc_messages=osc_messages,
     )
     saved_calls = []
     mw = SimpleNamespace(
@@ -334,8 +338,14 @@ def test_rushdown_tab_persistence_and_i18n(qapp):
     tab.death_penalty_time_spinbox.setValue(7)
     tab.channel_b_checkbox.setChecked(True)
     tab.directional_checkbox.setChecked(True)
+    tab.damage_waveform_checkbox.setChecked(True)
     tab.heal_reduces_checkbox.setChecked(False)
+    tab.parry_reduces_checkbox.setChecked(False)
     tab.ride_boost_checkbox.setChecked(False)
+    tab.armor_break_checkbox.setChecked(False)
+    tab.teammate_down_checkbox.setChecked(True)
+    tab.ear_ring_checkbox.setChecked(True)
+    tab.osc_sync_checkbox.setChecked(True)
     tab.persist_settings()
 
     tab2 = RushdownTab(mw)
@@ -346,8 +356,14 @@ def test_rushdown_tab_persistence_and_i18n(qapp):
     assert tab2.death_penalty_time_spinbox.value() == 7
     assert tab2.channel_b_checkbox.isChecked() is True
     assert tab2.directional_checkbox.isChecked() is True
+    assert tab2.damage_waveform_checkbox.isChecked() is True
     assert tab2.heal_reduces_checkbox.isChecked() is False
+    assert tab2.parry_reduces_checkbox.isChecked() is False
     assert tab2.ride_boost_checkbox.isChecked() is False
+    assert tab2.armor_break_checkbox.isChecked() is False
+    assert tab2.teammate_down_checkbox.isChecked() is True
+    assert tab2.ear_ring_checkbox.isChecked() is True
+    assert tab2.osc_sync_checkbox.isChecked() is True
 
     # 三语切换无缺失键
     for lang in ("zh", "en", "ja"):
@@ -356,4 +372,106 @@ def test_rushdown_tab_persistence_and_i18n(qapp):
         assert "rushdown_tab." not in tab2.damage_group.title()
         assert "rushdown_tab." not in tab2.enable_checkbox.text()
         assert "rushdown_tab." not in tab2.status_label.text()
+        assert "rushdown_tab." not in tab2.damage_waveform_checkbox.text()
+        assert "rushdown_tab." not in tab2.osc_sync_checkbox.text()
     set_language("zh")
+
+
+def test_parse_new_events_and_tab_extended_features(qapp):
+    # 1. 解析新事件
+    big_hit = parse_rushdown_line(
+        "2026.12.27 03:32:00 Debug - [GiboKF] plr hit.big t=743.4 run=3 w=4 dir=0 zed=Z10 atk=chainsawStab d=1.81 dmg=48.5 abs=0 hp=0\n"
+    )
+    assert big_hit is not None and big_hit.kind == "big_hit" and big_hit.data["atk"] == "chainsawStab"
+
+    parry = parse_rushdown_line(
+        "2026.12.27 04:10:00 Debug - [GiboKF] blk parry how=box z=44 t=Z06 w=W101 h=1 ttl=0.09\n"
+    )
+    assert parry is not None and parry.kind == "parry" and parry.data["zed"] == "Z06"
+
+    grab_s = parse_rushdown_line(
+        "2026.12.27 03:20:02 Debug - [GiboKF] lab4 grab start z=6 hold=1.20\n"
+    )
+    grab_e = parse_rushdown_line(
+        "2026.12.27 03:20:03 Debug - [GiboKF] lab4 grab end z=6 held=1.04\n"
+    )
+    assert grab_s is not None and grab_s.kind == "grab" and grab_s.data["active"] is True
+    assert grab_e is not None and grab_e.kind == "grab" and grab_e.data["active"] is False
+
+    run_hp = parse_rushdown_line("2026.12.27 03:19:40 Debug - [GiboKF] lab4 run start hp=100\n")
+    assert run_hp is not None and run_hp.kind == "run_hp" and run_hp.data["hp"] == pytest.approx(100.0)
+
+    tm = parse_rushdown_line("2026.12.27 02:25:00 Debug - [GiboKF] lab4 teammate down slot=0 pose=4\n")
+    assert tm is not None and tm.kind == "teammate_down" and tm.data["slot"] == 0
+
+    ear = parse_rushdown_line("2026.12.27 04:01:00 Debug - [GiboKF] gren2 ear ring gap=15\n")
+    assert ear is not None and ear.kind == "ear_ring"
+
+    # 2. Tab 联动验证：波形切换、破甲、弹反减伤、抓取、队友倒地、耳鸣、开局血量、OSC 同步
+    mw = _make_fake_main_window()
+    tab = RushdownTab(mw)
+    tab.damage_group.setEnabled(True)
+    tab.enable_checkbox.blockSignals(True)
+    tab.enable_checkbox.setChecked(True)
+    tab.enable_checkbox.blockSignals(False)
+
+    tab.damage_waveform_checkbox.setChecked(True)
+    tab.parry_reduces_checkbox.setChecked(True)
+    tab.armor_break_checkbox.setChecked(True)
+    tab.teammate_down_checkbox.setChecked(True)
+    tab.ear_ring_checkbox.setChecked(True)
+    tab.osc_sync_checkbox.setChecked(True)
+    tab.damage_scale_slider.setValue(100)
+    tab.damage_reduction_slider.setValue(5)
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        # 开局重置血量
+        tab.handle_rushdown_event(run_hp)
+        assert tab._current_hp == pytest.approx(100.0)
+
+        # 带护甲受击（armor=20），然后破甲（armor=0）-> 额外 +15 伤害且切换压缩波形
+        tab.handle_rushdown_event(
+            RushdownEvent("hit", {"dmg": 10.0, "hp": 90.0, "armor": 20.0, "yaw": 0.0, "src": "zed", "fallback": False})
+        )
+        assert tab._damage[Channel.A] == pytest.approx(10.0)
+
+        tab.handle_rushdown_event(
+            RushdownEvent("hit", {"dmg": 10.0, "hp": 80.0, "armor": 0.0, "yaw": 0.0, "src": "zed", "fallback": False})
+        )
+        assert tab._damage[Channel.A] == pytest.approx(35.0)  # 10 + 10 + 15(破甲)
+
+        # 弹反减伤 -12
+        tab.handle_rushdown_event(parry)
+        assert tab._damage[Channel.A] == pytest.approx(23.0)
+
+        # 僵尸抓取 +8 且暂停衰减
+        tab.handle_rushdown_event(grab_s)
+        assert tab._grabbed is True
+        assert tab._damage[Channel.A] == pytest.approx(31.0)
+        tab.reduce_damage()
+        assert tab._damage[Channel.A] == pytest.approx(31.0)
+        tab.handle_rushdown_event(grab_e)
+        assert tab._grabbed is False
+
+        # 队友倒地连坐 +12
+        tab.handle_rushdown_event(tm)
+        assert tab._damage[Channel.A] == pytest.approx(43.0)
+
+        # 手雷耳鸣 +8，1.5s 内第二次防抖忽略
+        tab.handle_rushdown_event(ear)
+        assert tab._damage[Channel.A] == pytest.approx(51.0)
+        tab.handle_rushdown_event(ear)
+        assert tab._damage[Channel.A] == pytest.approx(51.0)
+
+        loop.run_until_complete(asyncio.sleep(0))
+        # 波形切换曾被调用
+        assert mw.controller.set_pulse_data.await_count >= 2
+        # OSC 仅发送 RUSHDOWN 参数，绝不触碰 ChatBox
+        sent_addrs = {addr for addr, _val in mw.controller._osc_messages}
+        assert "/avatar/parameters/DGLAB/RUSHDOWN/HP" in sent_addrs
+        assert "/avatar/parameters/DGLAB/RUSHDOWN/Damage" in sent_addrs
+        assert not any("chatbox" in addr.lower() for addr in sent_addrs)
+    finally:
+        loop.close()
