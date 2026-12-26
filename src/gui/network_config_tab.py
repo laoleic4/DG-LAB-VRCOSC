@@ -867,6 +867,9 @@ class NetworkConfigTab(QWidget):
             self.main_window.controller_settings_tab.controller_group.setEnabled(True)  # 启用控制器设置
             self.main_window.controller_settings_tab.command_types_group.setEnabled(True)  # 启用命令类型控制
             self.main_window.ton_damage_system_tab.damage_group.setEnabled(True)
+            rushdown_tab = getattr(self.main_window, 'rushdown_tab', None)
+            if rushdown_tab is not None:
+                rushdown_tab.damage_group.setEnabled(True)
             # 确保UI状态与控制器状态同步
             self.main_window.controller_settings_tab.sync_from_controller()
         else:
@@ -883,6 +886,9 @@ class NetworkConfigTab(QWidget):
             self.main_window.controller_settings_tab.controller_group.setEnabled(False)  # 禁用控制器设置
             self.main_window.controller_settings_tab.command_types_group.setEnabled(False)  # 禁用命令类型控制
             self.main_window.ton_damage_system_tab.damage_group.setEnabled(False)
+            rushdown_tab = getattr(self.main_window, 'rushdown_tab', None)
+            if rushdown_tab is not None:
+                rushdown_tab.damage_group.setEnabled(False)
         self.connection_status_label.adjustSize()  # 根据内容调整标签大小
 
     def update_osc_mappings(self, controller=None):

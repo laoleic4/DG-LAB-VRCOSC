@@ -17,6 +17,7 @@ from update_handler import UpdateHandler, UpdateDialog
 from gui.network_config_tab import NetworkConfigTab
 from gui.controller_settings_tab import ControllerSettingsTab
 from gui.ton_damage_system_tab import TonDamageSystemTab
+from gui.rushdown_tab import RushdownTab
 from gui.log_viewer_tab import LogViewerTab
 from gui.osc_parameters import OSCParametersTab
 from gui.sps_config_tab import SPSConfigTab
@@ -74,6 +75,7 @@ class MainWindow(QMainWindow):
         self.network_config_tab = NetworkConfigTab(self)
         self.controller_settings_tab = ControllerSettingsTab(self)
         self.ton_damage_system_tab = TonDamageSystemTab(self)
+        self.rushdown_tab = RushdownTab(self)
         self.log_viewer_tab = LogViewerTab(self)
         self.osc_parameters_tab = OSCParametersTab(self)
         self.sps_config_tab = SPSConfigTab(self)
@@ -85,6 +87,7 @@ class MainWindow(QMainWindow):
         self.tab_widget.addTab(self.osc_parameters_tab, _("main.tabs.osc"))
         self.tab_widget.addTab(self.sps_config_tab, _("main.tabs.sps"))
         self.tab_widget.addTab(self.ton_damage_system_tab, _("main.tabs.ton"))
+        self.tab_widget.addTab(self.rushdown_tab, _("main.tabs.rushdown"))
         self.tab_widget.addTab(self.log_viewer_tab, _("main.tabs.log"))
         self.tab_widget.addTab(self.about_tab, _('about_tab.title'))
 
@@ -141,6 +144,7 @@ class MainWindow(QMainWindow):
         """触发急停：归零并锁定输出，重复触发会再次发送归零指令"""
         self.emergency_latched = True
         self.ton_damage_system_tab.on_emergency_stop()
+        self.rushdown_tab.on_emergency_stop()
         if self.controller is not None:
             asyncio.ensure_future(self.controller.emergency_stop(source))
         else:
@@ -180,6 +184,7 @@ class MainWindow(QMainWindow):
         self.emergency_latched = bool(active)
         if self.emergency_latched:
             self.ton_damage_system_tab.on_emergency_stop()
+        self.rushdown_tab.on_emergency_stop()
         self.refresh_emergency_ui()
 
     def refresh_emergency_ui(self):
@@ -195,11 +200,13 @@ class MainWindow(QMainWindow):
         self.emergency_button.setToolTip(_(tip_key).format(hotkey=self.emergency_hotkey_text))
 
     def closeEvent(self, event):
-        for tab in (self.controller_settings_tab, self.ton_damage_system_tab):
+        for tab in (self.controller_settings_tab, self.ton_damage_system_tab, self.rushdown_tab):
             timer = getattr(tab, '_persist_timer', None)
             if timer is not None and timer.isActive():
                 timer.stop()
                 tab.persist_settings()
+        if hasattr(self, 'rushdown_tab'):
+            self.rushdown_tab.stop_linkage()
         if getattr(self, 'emergency_hotkey', None) is not None:
             self.emergency_hotkey.unregister()
         super().closeEvent(event)
@@ -269,8 +276,9 @@ class MainWindow(QMainWindow):
         self.tab_widget.setTabText(2, _("main.tabs.osc"))
         self.tab_widget.setTabText(3, _("main.tabs.sps"))
         self.tab_widget.setTabText(4, _("main.tabs.ton"))
-        self.tab_widget.setTabText(5, _("main.tabs.log"))
-        self.tab_widget.setTabText(6, _('about_tab.title'))
+        self.tab_widget.setTabText(5, _("main.tabs.rushdown"))
+        self.tab_widget.setTabText(6, _("main.tabs.log"))
+        self.tab_widget.setTabText(7, _('about_tab.title'))
         self.refresh_emergency_ui()
         
         # 通知各个选项卡更新其UI
@@ -281,6 +289,8 @@ class MainWindow(QMainWindow):
             self.controller_settings_tab.update_ui_texts()
         if hasattr(self.ton_damage_system_tab, 'update_ui_texts'):
             self.ton_damage_system_tab.update_ui_texts()
+        if hasattr(self.rushdown_tab, 'update_ui_texts'):
+            self.rushdown_tab.update_ui_texts()
         if hasattr(self.log_viewer_tab, 'update_ui_texts'):
             self.log_viewer_tab.update_ui_texts()
         if hasattr(self.osc_parameters_tab, 'update_ui_texts'):

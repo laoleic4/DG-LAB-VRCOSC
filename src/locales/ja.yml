@@ -7,6 +7,7 @@ main:
     osc: "OSCパラメータ"
     sps: "SPS連動"
     ton: "ToNゲーム連携"
+    rushdown: "RUSHDOWN連携"
     log: "ログビューア"
   settings:
     language: "言語"
@@ -181,6 +182,30 @@ ton_tab:
   unknown: "不明"
   channels: "対象チャンネル"
   reconnecting: "未接続、自動再接続中"
+
+rushdown_tab:
+  title: "RUSHDOWN ゲーム連携"
+  enable: "RUSHDOWN ログ連携を有効化"
+  log_status: "ログ状態"
+  status_stopped: "停止中"
+  status_waiting: "VRChat ログファイル待機中..."
+  status_idle: "監視中（現在: {room} / RUSHDOWN待機中）"
+  status_active: "監視中 · {room}"
+  unknown: "不明"
+  player: "プレイヤー"
+  wave: "ウェーブ"
+  last_hit: "直近の被弾"
+  riding: "拘束中"
+  channels: "対象チャンネル"
+  directional: "被弾方向でチャンネル分離 (左A/右B)"
+  heal_reduces: "回復でダメージ軽減"
+  ride_boost: "ボス拘束ブースト"
+  accumulated_damage: "累積ダメージ"
+  damage_scale: "ダメージ倍率"
+  damage_reduction: "毎秒ダメージ減衰 (%)"
+  damage_strength: "ダメージ強度上限"
+  death_penalty: "死亡ペナルティ強度"
+  death_penalty_time: "死亡ペナルティ持続時間（秒）"
 
 log_tab:
   title: "ログビューア"

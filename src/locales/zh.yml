@@ -7,6 +7,7 @@ main:
     osc: "OSC参数配置"
     sps: "SPS联动"
     ton: "ToN游戏联动"
+    rushdown: "RUSHDOWN联动"
     log: "日志查看"
   settings:
     language: "语言"
@@ -181,6 +182,30 @@ ton_tab:
   unknown: "未知"
   channels: "作用通道"
   reconnecting: "未连接，自动重连中"
+
+rushdown_tab:
+  title: "RUSHDOWN 游戏联动"
+  enable: "启用 RUSHDOWN 日志联动"
+  log_status: "日志状态"
+  status_stopped: "未启用"
+  status_waiting: "等待 VRChat 日志文件..."
+  status_idle: "监听中（当前房间: {room}，等待进入 RUSHDOWN）"
+  status_active: "监听中 · 已进入 {room}"
+  unknown: "未知"
+  player: "玩家"
+  wave: "波次"
+  last_hit: "最近受击"
+  riding: "被扑倒"
+  channels: "作用通道"
+  directional: "按受击方向分通道 (左A/右B)"
+  heal_reduces: "受治疗时减伤"
+  ride_boost: "被扑倒额外刺激"
+  accumulated_damage: "累计伤害"
+  damage_scale: "伤害倍率"
+  damage_reduction: "每秒伤害衰减 (%)"
+  damage_strength: "伤害对应强度上限"
+  death_penalty: "死亡惩罚强度"
+  death_penalty_time: "死亡惩罚持续时间 (秒)"
 
 log_tab:
   title: "日志查看"

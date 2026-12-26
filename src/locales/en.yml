@@ -7,6 +7,7 @@ main:
     osc: "OSC Parameters"
     sps: "SPS Integration"
     ton: "ToN Game Integration"
+    rushdown: "RUSHDOWN"
     log: "Log Viewer"
   settings:
     language: "Language"
@@ -181,6 +182,30 @@ ton_tab:
   unknown: "Unknown"
   channels: "Target Channels"
   reconnecting: "Disconnected, reconnecting"
+
+rushdown_tab:
+  title: "RUSHDOWN Game Integration"
+  enable: "Enable RUSHDOWN Log Integration"
+  log_status: "Log Status"
+  status_stopped: "Stopped"
+  status_waiting: "Waiting for VRChat log file..."
+  status_idle: "Watching (Room: {room}, waiting for RUSHDOWN)"
+  status_active: "Watching · In {room}"
+  unknown: "Unknown"
+  player: "Player"
+  wave: "Wave"
+  last_hit: "Last Hit"
+  riding: "PINNED"
+  channels: "Target Channels"
+  directional: "Directional Channels (L->A / R->B)"
+  heal_reduces: "Heal Reduces Damage"
+  ride_boost: "Boss Pin Boost"
+  accumulated_damage: "Accumulated Damage"
+  damage_scale: "Damage Scale"
+  damage_reduction: "Damage Decay per Second (%)"
+  damage_strength: "Damage Strength Limit"
+  death_penalty: "Death Penalty Strength"
+  death_penalty_time: "Death Penalty Duration (sec)"
 
 log_tab:
   title: "Log Viewer"
