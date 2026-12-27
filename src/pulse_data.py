@@ -167,6 +167,23 @@ def unregister_imported_pulse(index):
     return name
 
 
+def update_imported_pulse(index, new_name, operations):
+    """原地更新一条自定义/导入波形的名称与数据，保持索引稳定。"""
+    if index < BUILTIN_PULSE_COUNT or index >= len(PULSE_NAME):
+        raise IndexError(f"非法导入波形索引: {index}")
+    old_name = PULSE_NAME[index]
+    new_name = str(new_name).strip()
+    if not new_name:
+        raise ValueError("波形名不能为空")
+    if new_name != old_name and new_name in PULSE_DATA:
+        raise ValueError(f"波形名已存在: {new_name}")
+    if new_name != old_name:
+        PULSE_DATA.pop(old_name, None)
+        PULSE_NAME[index] = new_name
+    PULSE_DATA[new_name] = list(operations)
+    return new_name
+
+
 def is_imported_pulse(index):
     """判断波形索引是否为导入波形"""
     return index >= BUILTIN_PULSE_COUNT

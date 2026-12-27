@@ -15,6 +15,7 @@ from qasync import asyncio
 from pythonosc import osc_server, dispatcher, udp_client
 from i18n import translate as _, language_signals, LANGUAGES, get_current_language, set_language
 from osc_debug import OSCDebugDisplayManager
+from osc_presets import OSCLiveCaptureStore
 from services.ogb_enabled_service import OGBEnabledService
 from dglab_bluetooth import BluetoothDGClient, BluetoothDGClientV2, bleak_available
 from gui.bluetooth_panel import BluetoothPanel
@@ -26,7 +27,22 @@ import qrcode
 import io
 from PySide6.QtGui import QPixmap
 
+from concurrent.futures import ThreadPoolExecutor
+import re
+
 logger = logging.getLogger(__name__)
+
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+# 公网 IPv4 探测源（探测期间强制 IPv4 套接字，国内外混合覆盖直连与代理多出口）
+PUBLIC_IPV4_ENDPOINTS = (
+    ("ipip.net", "http://myip.ipip.net"),
+    ("3322.net", "https://ip.3322.net"),
+    ("ipify", "https://api4.ipify.org"),
+    ("ident.me", "https://v4.ident.me"),
+    ("icanhazip", "https://ipv4.icanhazip.com"),
+    ("ip.sb", "https://api-ipv4.ip.sb/ip"),
+)
 
 class NetworkConfigTab(QWidget):
     def __init__(self, main_window):
@@ -112,7 +128,7 @@ class NetworkConfigTab(QWidget):
         self.enable_remote_checkbox.setChecked(self.main_window.settings.get('enable_remote', False))
         self.enable_remote_checkbox.stateChanged.connect(self.on_remote_enabled_changed)
         
-        # 远程地址输入框
+        # 远程地址输入框（默认显示文本框；检测到多个公网 IPv4 时切换为可编辑下拉框）
         self.remote_address_edit = QLineEdit()
         # 强制使用英文区域设置，避免数字显示为繁体中文
         self.remote_address_edit.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
@@ -121,6 +137,18 @@ class NetworkConfigTab(QWidget):
         self.remote_address_edit.textChanged.connect(self.on_remote_address_changed)
         # 添加提示文本
         self.remote_address_edit.setPlaceholderText(_("network_tab.please_enter_valid_ip"))
+
+        self.remote_address_combo = QComboBox()
+        self.remote_address_combo.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
+        if hasattr(self.remote_address_combo, 'setEditable'):
+            self.remote_address_combo.setEditable(True)
+        if hasattr(self.remote_address_combo, 'lineEdit') and self.remote_address_combo.lineEdit() is not None:
+            self.remote_address_combo.lineEdit().setPlaceholderText(_("network_tab.please_enter_valid_ip"))
+        self.remote_address_combo.setEnabled(self.enable_remote_checkbox.isChecked())
+        self._remote_combo_mode = False
+        self.remote_address_combo.setVisible(False)
+        if hasattr(self.remote_address_combo, 'currentTextChanged'):
+            self.remote_address_combo.currentTextChanged.connect(self._on_remote_combo_changed)
         
         # 获取公网地址按钮
         self.get_public_ip_button = QPushButton(str(_("network_tab.get_public_ip")))
@@ -129,7 +157,8 @@ class NetworkConfigTab(QWidget):
         
         # 将控件添加到布局
         self.remote_address_layout.addWidget(self.enable_remote_checkbox)
-        self.remote_address_layout.addWidget(self.remote_address_edit)
+        self.remote_address_layout.addWidget(self.remote_address_edit, 1)
+        self.remote_address_layout.addWidget(self.remote_address_combo, 1)
         self.remote_address_layout.addWidget(self.get_public_ip_button)
         
         self.form_layout.addRow(str(_("network_tab.remote_address")) + ":", self.remote_address_layout)
@@ -137,6 +166,8 @@ class NetworkConfigTab(QWidget):
         # 创建 dispatcher 和地址处理器字典
         self.dispatcher = dispatcher.Dispatcher()
         self.osc_debug_manager = OSCDebugDisplayManager()
+        self.osc_capture_store = OSCLiveCaptureStore()
+        self.dispatcher.set_default_handler(self._handle_osc_default_capture)
         self.osc_address_handlers = {}  # 自定义 OSC 地址的处理器
         self.panel_control_handlers = {}  # 面板控制 OSC 地址的处理器
         self.sps_control_handlers = {}  # SPS/OGB OSC 地址的处理器
@@ -334,6 +365,7 @@ class NetworkConfigTab(QWidget):
                        self.connection_mode_combo):
             widget.setEnabled(not busy)
         self.remote_address_edit.setEnabled(not busy and remote_enabled and not bluetooth_mode)
+        self.remote_address_combo.setEnabled(not busy and remote_enabled and not bluetooth_mode)
         self.get_public_ip_button.setEnabled(not busy and remote_enabled and not bluetooth_mode)
 
     def _update_osc_mode_visibility(self):
@@ -574,6 +606,10 @@ class NetworkConfigTab(QWidget):
         )
         for field in websocket_rows:
             self._set_form_row_visible(field, not bluetooth_mode)
+        if not bluetooth_mode:
+            use_combo = bool(getattr(self, '_remote_combo_mode', False))
+            self.remote_address_edit.setVisible(not use_combo)
+            self.remote_address_combo.setVisible(use_combo)
 
         if bluetooth_mode:
             # 蓝牙模式下二维码区域没有意义，清空提示
@@ -1037,8 +1073,17 @@ class NetworkConfigTab(QWidget):
         self._feed_osc_debug(address, args)
         asyncio.create_task(controller.handle_osc_message_sps(address, *args))
 
+    def _handle_osc_default_capture(self, address, *args):
+        """捕获未映射的 VRChat OSC 地址，供 OSC 参数配置页实时选取（不写高频日志）"""
+        store = getattr(self, 'osc_capture_store', None)
+        if store is not None:
+            store.record(address, args)
+
     def _feed_osc_debug(self, address, args):
-        """把收到的OSC消息喂给调试浮层（若启用）"""
+        """把收到的OSC消息喂给调试浮层与实时地址捕获器"""
+        store = getattr(self, 'osc_capture_store', None)
+        if store is not None:
+            store.record(address, args)
         mgr = getattr(self, 'osc_debug_manager', None)
         if mgr is not None:
             try:
@@ -1121,6 +1166,8 @@ class NetworkConfigTab(QWidget):
         self.osc_auto_checkbox.setText(str(_("network_tab.osc_auto")))
         self.get_public_ip_button.setText(str(_("network_tab.get_public_ip")))
         self.remote_address_edit.setPlaceholderText(_("network_tab.please_enter_valid_ip"))
+        if hasattr(self.remote_address_combo, 'lineEdit') and self.remote_address_combo.lineEdit() is not None:
+            self.remote_address_combo.lineEdit().setPlaceholderText(_("network_tab.please_enter_valid_ip"))
 
     def on_remote_enabled_changed(self, state):
         """处理开启异地复选框状态变化"""
@@ -1130,22 +1177,86 @@ class NetworkConfigTab(QWidget):
         self.main_window.settings['enable_remote'] = is_enabled
         self.save_network_settings()
 
-    def get_public_ip(self):
-        """获取公网IP地址"""
+    def _fetch_public_ipv4_candidates(self):
+        """强制走 IPv4 并发探测多个国内外接口，返回去重后的 [(ip, [source_names])] 列表。"""
+        import socket
+        import urllib3.util.connection as urllib3_cn
+
+        def _query(item):
+            label, url = item
+            try:
+                resp = requests.get(url, timeout=3)
+                if resp.status_code == 200:
+                    match = _IPV4_RE.search(resp.text or "")
+                    if match:
+                        candidate = match.group(0)
+                        if self.validate_ip_address(candidate):
+                            return label, candidate
+            except Exception as exc:
+                logger.debug(f"公网 IPv4 探测失败 ({label}): {exc}")
+            return label, None
+
+        results = []
+        orig_gai_family = urllib3_cn.allowed_gai_family
+        urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
         try:
-            response = requests.get('http://myip.ipip.net', timeout=5)
-            # 解析返回的文本,通常格式为: "当前 IP：xxx.xxx.xxx.xxx 来自于：xxx"
-            public_ip = response.text.split('：')[1].split(' ')[0]
-            self.remote_address_edit.setText(public_ip)
-            logger.info(f"获取到公网IP: {public_ip}")
-            # 保存设置
-            self.save_network_settings()
-        except Exception as e:
-            error_msg = f"获取公网IP失败: {str(e)}"
+            with ThreadPoolExecutor(max_workers=len(PUBLIC_IPV4_ENDPOINTS)) as pool:
+                for label, ip in pool.map(_query, PUBLIC_IPV4_ENDPOINTS):
+                    if ip:
+                        results.append((label, ip))
+        finally:
+            urllib3_cn.allowed_gai_family = orig_gai_family
+
+        grouped = {}
+        for label, ip in results:
+            grouped.setdefault(ip, []).append(label)
+        return list(grouped.items())
+
+    def _on_remote_combo_changed(self, text: str):
+        """下拉选择或编辑公网 IPv4 时同步到 remote_address_edit（保持单一数据源）"""
+        if self.remote_address_edit.text() != text:
+            self.remote_address_edit.setText(text)
+
+    def _apply_public_ip(self, ip: str):
+        self._remote_combo_mode = False
+        self.remote_address_combo.setVisible(False)
+        self.remote_address_edit.setVisible(True)
+        self.remote_address_edit.setText(ip)
+        logger.info(f"已获取公网 IPv4: {ip}")
+        self.save_network_settings()
+
+    def _show_public_ip_picker(self, candidates):
+        """检测到多个不同公网 IPv4 时，将输入框切换为纯 IP 下拉选择框。"""
+        ips = [ip for ip, _sources in candidates]
+        self.remote_address_combo.blockSignals(True)
+        self.remote_address_combo.clear()
+        for ip in ips:
+            self.remote_address_combo.addItem(ip)
+        self.remote_address_combo.setCurrentIndex(0)
+        self.remote_address_combo.blockSignals(False)
+
+        self._remote_combo_mode = True
+        self.remote_address_edit.setVisible(False)
+        self.remote_address_combo.setVisible(True)
+        self.remote_address_edit.setText(ips[0])
+        self.save_network_settings()
+
+    def get_public_ip(self):
+        """获取公网 IPv4 地址（单结果直接填入，多结果展开菜单选择）"""
+        candidates = self._fetch_public_ipv4_candidates()
+        if not candidates:
+            error_msg = "获取公网 IPv4 失败：所有探测接口均不可用或未返回有效 IPv4"
             logger.error(error_msg)
-            # 可以添加错误提示框
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.warning(self, "错误", error_msg)
+            return
+
+        if len(candidates) == 1:
+            self._apply_public_ip(candidates[0][0])
+            return
+
+        logger.info(f"检测到 {len(candidates)} 个公网 IPv4，展开选择菜单: {[ip for ip, _ in candidates]}")
+        self._show_public_ip_picker(candidates)
 
     def validate_ip_address(self, ip_str: str) -> bool:
         """验证IP地址格式是否正确"""
@@ -1175,18 +1286,22 @@ class NetworkConfigTab(QWidget):
             is_valid = self.validate_ip_address(text)
             # IP地址格式无效时显示红色边框
             if not is_valid:
-                self.remote_address_edit.setStyleSheet("""
-                    QLineEdit {
+                err_style = """
+                    QLineEdit, QComboBox {
                         border: 1px solid red;
                         padding: 2px;
                     }
-                """)
+                """
+                self.remote_address_edit.setStyleSheet(err_style)
+                self.remote_address_combo.setStyleSheet(err_style)
             else:
                 # IP地址格式有效时恢复正常边框
                 self.remote_address_edit.setStyleSheet("")
+                self.remote_address_combo.setStyleSheet("")
                 # 保存设置
                 self.save_network_settings()
         else:
             # 未启用远程连接或地址为空时恢复正常状态
             self.remote_address_edit.setStyleSheet("")
+            self.remote_address_combo.setStyleSheet("")
         self._update_start_button()

@@ -16,6 +16,9 @@ from update_handler import UpdateHandler, UpdateDialog
 # Import the GUI modules
 from gui.network_config_tab import NetworkConfigTab
 from gui.controller_settings_tab import ControllerSettingsTab
+from gui.pulse_editor_tab import PulseEditorTab
+from gui.recording_tab import RecordingTab
+from gui.game_integration_tab import GameIntegrationTab
 from gui.ton_damage_system_tab import TonDamageSystemTab
 from gui.rushdown_tab import RushdownTab
 from gui.log_viewer_tab import LogViewerTab
@@ -74,20 +77,27 @@ class MainWindow(QMainWindow):
         # Create tabs and pass reference to MainWindow
         self.network_config_tab = NetworkConfigTab(self)
         self.controller_settings_tab = ControllerSettingsTab(self)
+        self.pulse_editor_tab = PulseEditorTab(self)
+        self.recording_tab = RecordingTab(self)
         self.ton_damage_system_tab = TonDamageSystemTab(self)
         self.rushdown_tab = RushdownTab(self)
+        self.game_integration_tab = GameIntegrationTab(self.ton_damage_system_tab, self.rushdown_tab)
         self.log_viewer_tab = LogViewerTab(self)
         self.osc_parameters_tab = OSCParametersTab(self)
         self.sps_config_tab = SPSConfigTab(self)
         self.about_tab = AboutTab(self)
 
+        # 波形编辑器变更同步刷新控制器设置页下拉框
+        self.pulse_editor_tab.pulses_changed.connect(self.controller_settings_tab.refresh_pulse_lists)
+
         # Add tabs to the tab widget
         self.tab_widget.addTab(self.network_config_tab, _("main.tabs.network"))
         self.tab_widget.addTab(self.controller_settings_tab, _("main.tabs.controller"))
+        self.tab_widget.addTab(self.pulse_editor_tab, _("main.tabs.pulse_editor"))
+        self.tab_widget.addTab(self.recording_tab, _("main.tabs.recording"))
         self.tab_widget.addTab(self.osc_parameters_tab, _("main.tabs.osc"))
         self.tab_widget.addTab(self.sps_config_tab, _("main.tabs.sps"))
-        self.tab_widget.addTab(self.ton_damage_system_tab, _("main.tabs.ton"))
-        self.tab_widget.addTab(self.rushdown_tab, _("main.tabs.rushdown"))
+        self.tab_widget.addTab(self.game_integration_tab, _("main.tabs.game_integration"))
         self.tab_widget.addTab(self.log_viewer_tab, _("main.tabs.log"))
         self.tab_widget.addTab(self.about_tab, _('about_tab.title'))
 
@@ -145,6 +155,7 @@ class MainWindow(QMainWindow):
         self.emergency_latched = True
         self.ton_damage_system_tab.on_emergency_stop()
         self.rushdown_tab.on_emergency_stop()
+        self.recording_tab.on_emergency_stop()
         if self.controller is not None:
             asyncio.ensure_future(self.controller.emergency_stop(source))
         else:
@@ -184,7 +195,8 @@ class MainWindow(QMainWindow):
         self.emergency_latched = bool(active)
         if self.emergency_latched:
             self.ton_damage_system_tab.on_emergency_stop()
-        self.rushdown_tab.on_emergency_stop()
+            self.rushdown_tab.on_emergency_stop()
+            self.recording_tab.on_emergency_stop()
         self.refresh_emergency_ui()
 
     def refresh_emergency_ui(self):
@@ -207,6 +219,8 @@ class MainWindow(QMainWindow):
                 tab.persist_settings()
         if hasattr(self, 'rushdown_tab'):
             self.rushdown_tab.stop_linkage()
+        if hasattr(self, 'recording_tab'):
+            self.recording_tab.on_emergency_stop()
         if getattr(self, 'emergency_hotkey', None) is not None:
             self.emergency_hotkey.unregister()
         super().closeEvent(event)
@@ -273,12 +287,13 @@ class MainWindow(QMainWindow):
         # 更新选项卡标题
         self.tab_widget.setTabText(0, _("main.tabs.network"))
         self.tab_widget.setTabText(1, _("main.tabs.controller"))
-        self.tab_widget.setTabText(2, _("main.tabs.osc"))
-        self.tab_widget.setTabText(3, _("main.tabs.sps"))
-        self.tab_widget.setTabText(4, _("main.tabs.ton"))
-        self.tab_widget.setTabText(5, _("main.tabs.rushdown"))
-        self.tab_widget.setTabText(6, _("main.tabs.log"))
-        self.tab_widget.setTabText(7, _('about_tab.title'))
+        self.tab_widget.setTabText(2, _("main.tabs.pulse_editor"))
+        self.tab_widget.setTabText(3, _("main.tabs.recording"))
+        self.tab_widget.setTabText(4, _("main.tabs.osc"))
+        self.tab_widget.setTabText(5, _("main.tabs.sps"))
+        self.tab_widget.setTabText(6, _("main.tabs.game_integration"))
+        self.tab_widget.setTabText(7, _("main.tabs.log"))
+        self.tab_widget.setTabText(8, _('about_tab.title'))
         self.refresh_emergency_ui()
         
         # 通知各个选项卡更新其UI
@@ -287,10 +302,12 @@ class MainWindow(QMainWindow):
             self.network_config_tab.update_ui_texts()
         if hasattr(self.controller_settings_tab, 'update_ui_texts'):
             self.controller_settings_tab.update_ui_texts()
-        if hasattr(self.ton_damage_system_tab, 'update_ui_texts'):
-            self.ton_damage_system_tab.update_ui_texts()
-        if hasattr(self.rushdown_tab, 'update_ui_texts'):
-            self.rushdown_tab.update_ui_texts()
+        if hasattr(self.pulse_editor_tab, 'update_ui_texts'):
+            self.pulse_editor_tab.update_ui_texts()
+        if hasattr(self.recording_tab, 'update_ui_texts'):
+            self.recording_tab.update_ui_texts()
+        if hasattr(self.game_integration_tab, 'update_ui_texts'):
+            self.game_integration_tab.update_ui_texts()
         if hasattr(self.log_viewer_tab, 'update_ui_texts'):
             self.log_viewer_tab.update_ui_texts()
         if hasattr(self.osc_parameters_tab, 'update_ui_texts'):

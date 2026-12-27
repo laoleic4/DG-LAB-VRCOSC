@@ -19,6 +19,38 @@ TON_WEBSOCKET_URL = "ws://localhost:11398"
 # _last_sent 的特殊值：发送被丢弃（冷却/禁用），下次必须重发
 _RESEND = -1
 
+# 高危特殊回合名称（小写匹配），用于可选的特殊回合倍率加成
+SPECIAL_ROUND_TYPES = frozenset({
+    "bloodbath",
+    "midnight",
+    "double trouble",
+    "ex",
+    "unbound",
+    "cracked",
+    "alternates",
+    "mystic moon",
+    "blood moon",
+    "twilight",
+    "solstice",
+    "run",
+    "8 pages",
+})
+SPECIAL_ROUND_MULTIPLIER = 1.25
+TEAMMATE_DEATH_DAMAGE = 15
+SABOTEUR_ALERT_DAMAGE = 20
+PAGE_COLLECT_DAMAGE = 10
+
+# CONNECTED.Args 中仅同步展示/状态类事件，避免重放历史伤害或死亡
+_CONNECTED_BUFFERED_SAFE_TYPES = frozenset({
+    "ROUND_TYPE",
+    "ROUND_ACTIVE",
+    "TERRORS",
+    "LOCATION",
+    "ITEM",
+    "OPTED_IN",
+    "PAGE_COUNT",
+})
+
 
 class TonDamageSystemTab(QWidget):
     SETTINGS_KEY = 'ton'
@@ -54,6 +86,54 @@ class TonDamageSystemTab(QWidget):
         self.damage_info_layout.addWidget(self.websocket_status_label)
 
         self.damage_layout.addRow(self.damage_info_layout)
+
+        # 实时回合状态栏（回合类型 / 地图 / 怪物 / 道具，与顶部行一致均匀分布居中对齐）
+        self.round_active = False
+        self.current_round_type = ""
+        self.is_special_round = False
+        self.current_location = ""
+        self.current_terrors = ""
+        self.current_item = ""
+        self.current_page_count = 0
+        self._is_saboteur = False
+
+        self.round_status_layout = QHBoxLayout()
+        self.round_type_label = QLabel()
+        self.location_label = QLabel()
+        self.terrors_label = QLabel()
+        self.item_pages_label = QLabel()
+        for lbl in (
+            self.round_type_label,
+            self.location_label,
+            self.terrors_label,
+            self.item_pages_label,
+        ):
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setStyleSheet("color: #666666;")
+            self.round_status_layout.addWidget(lbl, 1)
+        self.item_pages_label.setVisible(False)
+        self.damage_layout.addRow(self.round_status_layout)
+
+        # 扩展事件联动开关
+        self.events_layout = QHBoxLayout()
+        self.special_round_boost_checkbox = QCheckBox(_("ton_tab.special_round_boost"))
+        self.special_round_boost_checkbox.setChecked(True)
+        self.teammate_death_checkbox = QCheckBox(_("ton_tab.teammate_death"))
+        self.teammate_death_checkbox.setChecked(False)
+        self.saboteur_alert_checkbox = QCheckBox(_("ton_tab.saboteur_alert"))
+        self.saboteur_alert_checkbox.setChecked(False)
+        self.page_pulse_checkbox = QCheckBox(_("ton_tab.page_pulse"))
+        self.page_pulse_checkbox.setChecked(False)
+        for cb in (
+            self.special_round_boost_checkbox,
+            self.teammate_death_checkbox,
+            self.saboteur_alert_checkbox,
+            self.page_pulse_checkbox,
+        ):
+            self.events_layout.addWidget(cb)
+        self.events_layout.addStretch()
+        self.events_row_label = QLabel(_("ton_tab.extra_events") + ":")
+        self.damage_layout.addRow(self.events_row_label, self.events_layout)
 
         # 作用通道
         self.channel_layout = QHBoxLayout()
@@ -130,11 +210,13 @@ class TonDamageSystemTab(QWidget):
         # 恢复设置后再连接信号，避免恢复过程触发保存
         self.restore_persisted_settings()
         self._update_slider_labels()
+        self._update_round_status_label()
 
         for slider in (self.damage_reduction_slider, self.damage_strength_slider, self.death_penalty_strength_slider):
             slider.valueChanged.connect(self._update_slider_labels)
             slider.valueChanged.connect(lambda _value, s=slider: self.show_tooltip(s))
         self.damage_strength_slider.valueChanged.connect(self._apply_damage_strength)
+        self.special_round_boost_checkbox.toggled.connect(self._apply_damage_strength)
         self.channel_a_checkbox.toggled.connect(lambda checked: self._on_channel_toggled(Channel.A, checked))
         self.channel_b_checkbox.toggled.connect(lambda checked: self._on_channel_toggled(Channel.B, checked))
 
@@ -145,8 +227,15 @@ class TonDamageSystemTab(QWidget):
         for slider in (self.damage_reduction_slider, self.damage_strength_slider, self.death_penalty_strength_slider):
             slider.valueChanged.connect(self._schedule_persist)
         self.death_penalty_time_spinbox.valueChanged.connect(self._schedule_persist)
-        self.channel_a_checkbox.toggled.connect(self._schedule_persist)
-        self.channel_b_checkbox.toggled.connect(self._schedule_persist)
+        for cb in (
+            self.channel_a_checkbox,
+            self.channel_b_checkbox,
+            self.special_round_boost_checkbox,
+            self.teammate_death_checkbox,
+            self.saboteur_alert_checkbox,
+            self.page_pulse_checkbox,
+        ):
+            cb.toggled.connect(self._schedule_persist)
 
         # Main Timer for Damage Reduction
         self.damage_timer = QTimer(self)
@@ -177,7 +266,14 @@ class TonDamageSystemTab(QWidget):
         restore_int(self.damage_strength_slider, 'damage_strength')
         restore_int(self.death_penalty_strength_slider, 'death_penalty_strength')
         restore_int(self.death_penalty_time_spinbox, 'death_penalty_time')
-        for key, checkbox in (('channel_a', self.channel_a_checkbox), ('channel_b', self.channel_b_checkbox)):
+        for key, checkbox in (
+            ('channel_a', self.channel_a_checkbox),
+            ('channel_b', self.channel_b_checkbox),
+            ('special_round_boost', self.special_round_boost_checkbox),
+            ('teammate_death', self.teammate_death_checkbox),
+            ('saboteur_alert', self.saboteur_alert_checkbox),
+            ('page_pulse', self.page_pulse_checkbox),
+        ):
             if isinstance(saved.get(key), bool):
                 checkbox.setChecked(saved[key])
 
@@ -193,6 +289,10 @@ class TonDamageSystemTab(QWidget):
                 'death_penalty_time': self.death_penalty_time_spinbox.value(),
                 'channel_a': self.channel_a_checkbox.isChecked(),
                 'channel_b': self.channel_b_checkbox.isChecked(),
+                'special_round_boost': self.special_round_boost_checkbox.isChecked(),
+                'teammate_death': self.teammate_death_checkbox.isChecked(),
+                'saboteur_alert': self.saboteur_alert_checkbox.isChecked(),
+                'page_pulse': self.page_pulse_checkbox.isChecked(),
             }
             if hasattr(self.main_window, 'save_settings'):
                 self.main_window.save_settings()
@@ -248,9 +348,35 @@ class TonDamageSystemTab(QWidget):
     def death_penalty_active(self):
         return self._death_penalty_task is not None and not self._death_penalty_task.done()
 
+    def _update_round_status_label(self):
+        unknown = _("ton_tab.unknown")
+        round_name = self.current_round_type or _("ton_tab.round_idle")
+        if self.is_special_round and self.special_round_boost_checkbox.isChecked():
+            round_name = f"{round_name} (x{SPECIAL_ROUND_MULTIPLIER:.2f})"
+        self.round_type_label.setText(f"{_('ton_tab.status_round')}: {round_name}")
+        self.location_label.setText(f"{_('ton_tab.status_map')}: {self.current_location or unknown}")
+        self.terrors_label.setText(f"{_('ton_tab.status_terror')}: {self.current_terrors or unknown}")
+
+        extras = []
+        if self.current_item:
+            extras.append(f"{_('ton_tab.status_item')}: {self.current_item}")
+        if self.current_page_count > 0:
+            extras.append(f"{_('ton_tab.status_pages')}: {self.current_page_count}/8")
+        if extras:
+            self.item_pages_label.setText(" | ".join(extras))
+            self.item_pages_label.setVisible(True)
+        else:
+            self.item_pages_label.setText("")
+            self.item_pages_label.setVisible(False)
+
     def damage_to_strength(self, damage_percent, channel_limit):
-        """把累计伤害百分比换算成通道强度，不超过设备上限"""
-        strength = math.floor(0.01 * damage_percent * self.damage_strength_slider.value())
+        """把累计伤害百分比换算成通道强度（特殊回合按需加成），不超过设备上限"""
+        multiplier = (
+            SPECIAL_ROUND_MULTIPLIER
+            if self.is_special_round and self.special_round_boost_checkbox.isChecked()
+            else 1.0
+        )
+        strength = math.floor(0.01 * damage_percent * self.damage_strength_slider.value() * multiplier)
         return max(0, min(strength, channel_limit))
 
     def _apply_damage_strength(self, *_args):
@@ -360,10 +486,99 @@ class TonDamageSystemTab(QWidget):
         elif message_type == "ALIVE":
             if not message.get("Value", True):
                 self.start_death_penalty()
+        elif message_type == "REBORN":
+            if message.get("Value") is True and self.death_penalty_active:
+                logger.info("检测到 Maxwell 复活，提前解除死亡惩罚")
+                self._cancel_death_penalty()
+                self.reset_damage(force=True)
+        elif message_type == "ROUND_ACTIVE":
+            active = bool(message.get("Value", False))
+            self.round_active = active
+            if not active:
+                self._is_saboteur = False
+                self.current_page_count = 0
+                if not self.death_penalty_active:
+                    self.reset_damage()
+                    logger.info("ToN 回合结束，重置累计伤害")
+            self._update_round_status_label()
+        elif message_type == "OPTED_IN":
+            if message.get("Value") is False:
+                logger.info("ToN 玩家退出本局/回到大厅，安全归零")
+                self._cancel_death_penalty()
+                self.reset_damage(force=True)
+        elif message_type == "ROUND_TYPE":
+            cmd = message.get("Command")
+            raw_name = str(message.get("Name") or message.get("DisplayName") or "").strip()
+            display_name = str(message.get("DisplayName") or raw_name).strip()
+            if cmd == 0:
+                self.current_round_type = ""
+                self.is_special_round = False
+                self.current_page_count = 0
+                self._is_saboteur = False
+                if not self.death_penalty_active:
+                    self.reset_damage()
+            else:
+                self.current_round_type = display_name
+                self.is_special_round = raw_name.lower() in SPECIAL_ROUND_TYPES
+            self._update_round_status_label()
+            self._apply_damage_strength()
+        elif message_type == "TERRORS":
+            cmd = message.get("Command")
+            if cmd == 255:
+                self.current_terrors = ""
+            else:
+                display = str(message.get("DisplayName") or "").strip()
+                names = message.get("Names")
+                if not display and isinstance(names, list):
+                    display = ", ".join(str(n) for n in names if n)
+                self.current_terrors = display
+            self._update_round_status_label()
+        elif message_type == "LOCATION":
+            cmd = message.get("Command")
+            self.current_location = "" if cmd == 0 else str(message.get("Name") or "").strip()
+            self._update_round_status_label()
+        elif message_type == "ITEM":
+            cmd = message.get("Command")
+            self.current_item = str(message.get("Name") or "").strip() if cmd == 1 else ""
+            self._update_round_status_label()
+        elif message_type == "DEATH":
+            if (
+                message.get("IsLocal") is False
+                and self.round_active
+                and self.teammate_death_checkbox.isChecked()
+            ):
+                logger.info(f"ToN 队友阵亡连带惩罚 (+{TEAMMATE_DEATH_DAMAGE}%): {message.get('Name', '')}")
+                self.accumulate_damage(TEAMMATE_DEATH_DAMAGE)
+        elif message_type == "IS_SABOTEUR":
+            sab = bool(message.get("Value", False))
+            if sab and not self._is_saboteur and self.saboteur_alert_checkbox.isChecked():
+                logger.info(f"ToN 被附身/成为破坏者提醒 (+{SABOTEUR_ALERT_DAMAGE}%)")
+                self.accumulate_damage(SABOTEUR_ALERT_DAMAGE)
+            self._is_saboteur = sab
+        elif message_type == "PAGE_COUNT":
+            val = message.get("Value", 0)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                new_count = max(0, int(val))
+                if new_count > self.current_page_count and self.page_pulse_checkbox.isChecked():
+                    logger.info(f"ToN 8 Pages 收集第 {new_count} 页 (+{PAGE_COLLECT_DAMAGE}%)")
+                    self.accumulate_damage(PAGE_COLLECT_DAMAGE)
+                self.current_page_count = new_count
+                self._update_round_status_label()
         elif message_type in ("STATS", "CONNECTED"):
             if message.get("DisplayName"):
                 self.user_display_name = message.get("DisplayName")
                 self.display_name_label.setText(_("ton_tab.user_display_name") + f": {self.user_display_name}")
+            if message_type == "CONNECTED" and isinstance(message.get("Args"), list):
+                # 仅同步安全的状态快照（地图/回合/怪物/道具），不重放历史伤害或死亡
+                for buffered in message["Args"]:
+                    if isinstance(buffered, dict) and buffered.get("Type") in _CONNECTED_BUFFERED_SAFE_TYPES:
+                        if buffered.get("Type") == "PAGE_COUNT":
+                            val = buffered.get("Value", 0)
+                            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                                self.current_page_count = max(0, int(val))
+                                self._update_round_status_label()
+                        else:
+                            self.handle_websocket_message(buffered)
 
     def handle_websocket_status_update(self, status):
         """Update WebSocket status label based on connection status."""
@@ -467,7 +682,13 @@ class TonDamageSystemTab(QWidget):
         else:
             self.websocket_status_label.setText(_("ton_tab.websocket_status") + ": " + _("ton_tab.disconnected"))
 
+        self.events_row_label.setText(_("ton_tab.extra_events") + ":")
+        self.special_round_boost_checkbox.setText(_("ton_tab.special_round_boost"))
+        self.teammate_death_checkbox.setText(_("ton_tab.teammate_death"))
+        self.saboteur_alert_checkbox.setText(_("ton_tab.saboteur_alert"))
+        self.page_pulse_checkbox.setText(_("ton_tab.page_pulse"))
         self.channels_row_label.setText(_("ton_tab.channels") + ":")
         self.accumulated_row_label.setText(_("ton_tab.accumulated_damage") + ":")
         self.penalty_time_row_label.setText(_("ton_tab.death_penalty_time") + ":")
         self._update_slider_labels()
+        self._update_round_status_label()

@@ -1,22 +1,14 @@
 from PySide6.QtWidgets import (QWidget, QGroupBox, QFormLayout, QLabel, QSlider,
-                               QCheckBox, QComboBox, QSpinBox, QHBoxLayout, QToolTip,
-                               QPushButton, QFileDialog, QMessageBox, QInputDialog,
-                               QApplication)
+                               QCheckBox, QComboBox, QSpinBox, QHBoxLayout, QToolTip)
 from PySide6.QtCore import Qt, QTimer, QPoint, QLocale
-import math
 import asyncio
 import logging
 
 from pydglab_ws import Channel, StrengthOperationType
-from pulse_data import PULSE_NAME, register_imported_pulse, unregister_imported_pulse, is_imported_pulse, BUILTIN_PULSE_COUNT, PULSE_DATA
-from pulse_file.importer import import_pulse_file, dedupe_name
-from waveform_share_codec import WaveformShareCodec
-from recording import DGRFileManager, PlaybackMode, PlaybackState
-from controller_recording import ControllerRecordHandler, ControllerPlaybackHandler
-from gui.pulse_preview import PulsePreviewWidget
-from osc_debug import OSCDebugDisplayManager
+from pulse_data import PULSE_NAME, register_imported_pulse
+from pulse_file.importer import dedupe_name
 from command_types import CommandType
-from i18n import translate as _, language_signals
+from i18n import translate as _
 
 logger = logging.getLogger(__name__)
 
@@ -87,59 +79,10 @@ class ControllerSettingsTab(QWidget):
         for pulse_name in PULSE_NAME:
             self.pulse_mode_a_combobox.addItem(pulse_name)
             self.pulse_mode_b_combobox.addItem(pulse_name)
-        self.controller_form.addRow(f"A {_('controller_tab.waveform')}:", self.pulse_mode_a_combobox)
-        self.controller_form.addRow(f"B {_('controller_tab.waveform')}:", self.pulse_mode_b_combobox)
-
-        # 波形预览（仿官方App曲线，随下拉框选择联动）
-        self.pulse_preview = PulsePreviewWidget()
-        self.controller_form.addRow(self.pulse_preview)
-
-        # 导入 .pulse 波形文件 + 波形分享码
-        pulse_import_layout = QHBoxLayout()
-        self.import_pulse_button = QPushButton(_("controller_tab.import_pulse"))
-        self.import_pulse_button.clicked.connect(self.on_import_pulse)
-        pulse_import_layout.addWidget(self.import_pulse_button)
-        self.export_share_code_button = QPushButton(_("controller_tab.export_share_code"))
-        self.export_share_code_button.clicked.connect(self.on_export_share_code)
-        pulse_import_layout.addWidget(self.export_share_code_button)
-        self.import_share_code_button = QPushButton(_("controller_tab.import_share_code"))
-        self.import_share_code_button.clicked.connect(self.on_import_share_code)
-        pulse_import_layout.addWidget(self.import_share_code_button)
-        pulse_import_layout.addStretch()
-        self.controller_form.addRow(_("controller_tab.imported_waveforms") + ":", pulse_import_layout)
-
-        # 波形录制/回放
-        record_layout = QHBoxLayout()
-        self.record_start_button = QPushButton(_("controller_tab.record_start"))
-        self.record_start_button.clicked.connect(self.on_record_start)
-        record_layout.addWidget(self.record_start_button)
-        self.record_stop_button = QPushButton(_("controller_tab.record_stop"))
-        self.record_stop_button.clicked.connect(self.on_record_stop)
-        self.record_stop_button.setEnabled(False)
-        record_layout.addWidget(self.record_stop_button)
-        self.record_save_button = QPushButton(_("controller_tab.record_save"))
-        self.record_save_button.clicked.connect(self.on_record_save)
-        self.record_save_button.setEnabled(False)
-        record_layout.addWidget(self.record_save_button)
-        record_layout.addStretch()
-        self.controller_form.addRow(_("controller_tab.recording_group") + ":", record_layout)
-
-        playback_layout = QHBoxLayout()
-        self.playback_load_button = QPushButton(_("controller_tab.playback_load"))
-        self.playback_load_button.clicked.connect(self.on_playback_load)
-        playback_layout.addWidget(self.playback_load_button)
-        self.playback_start_button = QPushButton(_("controller_tab.playback_start"))
-        self.playback_start_button.clicked.connect(self.on_playback_start)
-        self.playback_start_button.setEnabled(False)
-        playback_layout.addWidget(self.playback_start_button)
-        self.playback_stop_button = QPushButton(_("controller_tab.playback_stop"))
-        self.playback_stop_button.clicked.connect(self.on_playback_stop)
-        self.playback_stop_button.setEnabled(False)
-        playback_layout.addWidget(self.playback_stop_button)
-        self.playback_progress_label = QLabel("")
-        playback_layout.addWidget(self.playback_progress_label)
-        playback_layout.addStretch()
-        self.controller_form.addRow(_("controller_tab.playback_group") + ":", playback_layout)
+        self.pulse_mode_a_label = QLabel(f"A {_('controller_tab.waveform')}:")
+        self.pulse_mode_b_label = QLabel(f"B {_('controller_tab.waveform')}:")
+        self.controller_form.addRow(self.pulse_mode_a_label, self.pulse_mode_a_combobox)
+        self.controller_form.addRow(self.pulse_mode_b_label, self.pulse_mode_b_combobox)
 
         # 强度步长
         self.strength_step_spinbox = QSpinBox()
@@ -147,7 +90,8 @@ class ControllerSettingsTab(QWidget):
         self.strength_step_spinbox.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
         self.strength_step_spinbox.setRange(0, 100)
         self.strength_step_spinbox.setValue(30)
-        self.controller_form.addRow(_("controller_tab.strength_step") + ":", self.strength_step_spinbox)
+        self.strength_step_label = QLabel(_("controller_tab.strength_step") + ":")
+        self.controller_form.addRow(self.strength_step_label, self.strength_step_spinbox)
 
         # 调节强度步长
         self.adjust_strength_step_spinbox = QSpinBox()
@@ -155,7 +99,8 @@ class ControllerSettingsTab(QWidget):
         self.adjust_strength_step_spinbox.setLocale(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
         self.adjust_strength_step_spinbox.setRange(0, 100)
         self.adjust_strength_step_spinbox.setValue(5)
-        self.controller_form.addRow(_("controller_tab.adjust_step") + ":", self.adjust_strength_step_spinbox)
+        self.adjust_strength_step_label = QLabel(_("controller_tab.adjust_step") + ":")
+        self.controller_form.addRow(self.adjust_strength_step_label, self.adjust_strength_step_spinbox)
 
         # 空闲自动归零（分钟，0=关闭）
         self.idle_timeout_spinbox = QSpinBox()
@@ -189,11 +134,7 @@ class ControllerSettingsTab(QWidget):
         # 添加当前选择通道显示标签
         self.current_channel_label = QLabel(_("controller_tab.current_panel") + ": " + _("controller_tab.not_set"))
         panel_layout.addWidget(self.current_channel_label)
-        
-        # OSC 调试浮层开关
-        self.osc_debug_overlay_checkbox = QCheckBox(_("controller_tab.osc_debug_overlay"))
-        self.osc_debug_overlay_checkbox.toggled.connect(self.on_toggle_osc_debug)
-        panel_layout.addWidget(self.osc_debug_overlay_checkbox)
+        panel_layout.addStretch()
 
         # 将水平布局添加到主布局
         self.command_types_form.addRow(panel_layout)
@@ -224,16 +165,11 @@ class ControllerSettingsTab(QWidget):
         # 恢复上次保存的控制器设置（必须在导入波形之后，波形索引才有效）
         self.restore_persisted_settings()
 
-        # 初始化波形预览
-        self._update_pulse_preview()
-
         # Connect UI to controller update methods
         self.strength_step_spinbox.valueChanged.connect(self.update_strength_step)
         self.adjust_strength_step_spinbox.valueChanged.connect(self.update_adjust_strength_step)
         self.pulse_mode_a_combobox.currentIndexChanged.connect(self.update_pulse_mode_a)
         self.pulse_mode_b_combobox.currentIndexChanged.connect(self.update_pulse_mode_b)
-        self.pulse_mode_a_combobox.currentIndexChanged.connect(self._update_pulse_preview)
-        self.pulse_mode_b_combobox.currentIndexChanged.connect(self._update_pulse_preview)
         self.enable_chatbox_status_checkbox.stateChanged.connect(self.update_chatbox_status)
         self.chatbox_compact_checkbox.stateChanged.connect(self.update_chatbox_compact)
         self.idle_timeout_spinbox.valueChanged.connect(self.update_idle_timeout)
@@ -323,272 +259,27 @@ class ControllerSettingsTab(QWidget):
         except Exception as e:
             logger.error(f"保存控制器设置失败: {e}")
 
-    def on_toggle_osc_debug(self, checked):
-        """开关屏幕左上角的 OSC 消息调试浮层"""
-        try:
-            self.main_window.network_config_tab.toggle_osc_debug_overlay(checked)
-        except AttributeError:
-            logger.warning("network_config_tab 尚未初始化，无法开关调试浮层")
-
-    def _update_pulse_preview(self):
-        """波形下拉框切换时更新预览图（A通道优先，动画循环播放）"""
-        index = self.pulse_mode_a_combobox.currentIndex()
-        if index < 0 or index >= len(PULSE_NAME):
-            return
-        self.pulse_preview.set_pulse_data(PULSE_DATA[PULSE_NAME[index]])
-        self.pulse_preview.start_animation()
-
-    # ==================== 波形录制/回放 ====================
-
-    def _ensure_recording_handlers(self):
-        """惰性创建录制/回放处理器（依赖控制器实例）"""
-        if self.main_window.controller is None:
-            return None
-        if not hasattr(self, '_record_handler'):
-            self._record_handler = ControllerRecordHandler(self.main_window.controller)
-            self._playback_handler = ControllerPlaybackHandler(self.main_window.controller)
-            self._dgr_manager = DGRFileManager()
-            self._playback_handler.set_state_changed_callback(self._on_playback_state_changed)
-            self._playback_handler.set_progress_changed_callback(self._on_playback_progress)
-            self._current_session = None
-        return self._record_handler
-
-    async def _record_tick(self):
-        """录制定时循环：每100ms采一个快照"""
-        try:
-            while True:
-                self._record_handler.on_data_sync()
-                await asyncio.sleep(0.1)
-        except asyncio.CancelledError:
-            pass
-
-    def on_record_start(self):
-        if self._ensure_recording_handlers() is None:
-            QMessageBox.warning(self, _("controller_tab.recording_group"), _("controller_tab.need_controller"))
-            return
-
-        async def _start():
-            ok = await self._record_handler.start_recording()
-            if ok:
-                self._record_task = asyncio.create_task(self._record_tick())
-
-        asyncio.ensure_future(_start())
-        self.record_start_button.setEnabled(False)
-        self.record_stop_button.setEnabled(True)
-        self.record_save_button.setEnabled(False)
-        logger.info("波形录制开始")
-
-    def on_record_stop(self):
-        async def _stop():
-            self._current_session = await self._record_handler.stop_recording()
-        asyncio.ensure_future(_stop())
-
-        if getattr(self, '_record_task', None):
-            self._record_task.cancel()
-            self._record_task = None
-
-        self.record_start_button.setEnabled(True)
-        self.record_stop_button.setEnabled(False)
-        self.record_save_button.setEnabled(True)
-        logger.info("波形录制停止")
-
-    def on_record_save(self):
-        if not getattr(self, '_current_session', None):
-            QMessageBox.warning(self, _("controller_tab.recording_group"), _("controller_tab.no_recording"))
-            return
-
-        default_name = "recording_" + str(self._current_session.get_total_snapshots()) + "steps.dgr"
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, _("controller_tab.record_save"), default_name,
-            "DGR (*.dgr);;All Files (*)"
-        )
-        if not file_path:
-            return
-
-        async def _save():
-            try:
-                await self._dgr_manager.save_recording(self._current_session, file_path)
-                logger.info("录制已保存: " + file_path)
-            except Exception as e:
-                logger.error("保存录制失败: " + str(e))
-                QMessageBox.warning(self, _("controller_tab.recording_group"), str(e))
-
-        asyncio.ensure_future(_save())
-
-    def on_playback_load(self):
-        if self._ensure_recording_handlers() is None:
-            QMessageBox.warning(self, _("controller_tab.playback_group"), _("controller_tab.need_controller"))
-            return
-
-        file_path, _ = QFileDialog.getOpenFileName(
-            self, _("controller_tab.playback_load"), "",
-            "DGR (*.dgr);;All Files (*)"
-        )
-        if not file_path:
-            return
-
-        async def _load():
-            try:
-                session = await self._dgr_manager.load_recording(file_path)
-                ok = await self._playback_handler.load_session(session)
-                if ok:
-                    self.playback_start_button.setEnabled(True)
-                    total = session.get_total_snapshots()
-                    self.playback_progress_label.setText("0 / " + str(total))
-                    logger.info("回放会话已加载: " + file_path + " (" + str(total) + " 帧)")
-                else:
-                    QMessageBox.warning(self, _("controller_tab.playback_group"), _("controller_tab.load_failed"))
-            except Exception as e:
-                logger.error("加载DGR失败: " + str(e))
-                QMessageBox.warning(self, _("controller_tab.playback_group"), str(e))
-
-        asyncio.ensure_future(_load())
-
-    def on_playback_start(self):
-        async def _start():
-            ok = await self._playback_handler.start_playback()
-            if ok:
-                self.playback_start_button.setEnabled(False)
-                self.playback_stop_button.setEnabled(True)
-        asyncio.ensure_future(_start())
-
-    def on_playback_stop(self):
-        async def _stop():
-            await self._playback_handler.stop_playback()
-        asyncio.ensure_future(_stop())
-        self.playback_start_button.setEnabled(True)
-        self.playback_stop_button.setEnabled(False)
-
-    def _on_playback_state_changed(self, old_state, new_state):
-        """回放状态变化回调（asyncio 线程触发，用 QTimer 排到 Qt 主线程更新 UI）"""
-        logger.info("回放状态: " + old_state.value + " -> " + new_state.value)
-        if new_state == PlaybackState.IDLE:
-            QTimer.singleShot(0, lambda: (
-                self.playback_start_button.setEnabled(True),
-                self.playback_stop_button.setEnabled(False),
-            ))
-
-    def _on_playback_progress(self, current, total, percentage):
-        QTimer.singleShot(0, lambda: self.playback_progress_label.setText(str(current) + " / " + str(total)))
-
-    def on_export_share_code(self):
-        """把当前选中的波形编码为分享码并复制到剪贴板"""
-        index = self.pulse_mode_a_combobox.currentIndex()
-        if index < 0:
-            return
-        name = PULSE_NAME[index]
-        operations = PULSE_DATA[name]
-        try:
-            code = WaveformShareCodec.encode_pulse(name, operations)
-        except ValueError as e:
-            QMessageBox.warning(self, _("controller_tab.share_code_failed"), str(e))
-            return
-
-        QApplication.clipboard().setText(code)
-        logger.info(f"波形分享码已复制: {name} ({len(code)} 字符)")
-        QMessageBox.information(
-            self, _("controller_tab.export_share_code"),
-            _("controller_tab.share_code_copied").format(name=name, length=len(code))
-        )
-
-    def on_import_share_code(self):
-        """从剪贴板或手动输入的分享码导入波形"""
-        # 预填剪贴板内容，若无分享码则留空
-        clip = QApplication.clipboard().text() or ""
-        prefilled = clip if clip.strip().startswith("DGLAB-PULSE-V1") else ""
-
-        code, ok = QInputDialog.getMultiLineText(
-            self, _("controller_tab.import_share_code"),
-            _("controller_tab.share_code_prompt"), prefilled
-        )
-        if not ok or not code.strip():
-            return
-
-        parsed = WaveformShareCodec.decode_share_code(code)
-        if not parsed.validation.is_valid:
-            logger.error(f"分享码无效: {parsed.validation.errors}")
-            QMessageBox.warning(self, _("controller_tab.share_code_failed"),
-                                chr(10).join(parsed.validation.errors))
-            return
-
-        pulse = parsed.pulse_data
-        operations = [(tuple(f), tuple(s)) for f, s in pulse.data]
-
-        final_name = dedupe_name(pulse.name or "shared_wave", PULSE_NAME)
-        try:
-            index = register_imported_pulse(final_name, operations)
-        except ValueError as e:
-            QMessageBox.warning(self, _("controller_tab.share_code_failed"), str(e))
-            return
-
-        for combobox in (self.pulse_mode_a_combobox, self.pulse_mode_b_combobox):
+    def refresh_pulse_lists(self):
+        """自定义波形增删改后，同步刷新 A/B 波形下拉框并保持有效选中项"""
+        cur_a = self.pulse_mode_a_combobox.currentIndex()
+        cur_b = self.pulse_mode_b_combobox.currentIndex()
+        for combobox, prev_idx in (
+            (self.pulse_mode_a_combobox, cur_a),
+            (self.pulse_mode_b_combobox, cur_b),
+        ):
             combobox.blockSignals(True)
-            combobox.addItem(final_name)
-            combobox.blockSignals(False)
+            try:
+                combobox.clear()
+                for pulse_name in PULSE_NAME:
+                    combobox.addItem(pulse_name)
+                if PULSE_NAME:
+                    combobox.setCurrentIndex(max(0, min(prev_idx, len(PULSE_NAME) - 1)))
+            finally:
+                combobox.blockSignals(False)
 
-        self._save_imported_pulse(final_name, operations)
-
-        warn_text = chr(10).join(parsed.validation.warnings)
-        msg = _("controller_tab.import_ok").format(name=final_name, steps=len(operations))
-        if warn_text:
-            msg += chr(10) + warn_text
-        logger.info(f"从分享码导入波形成功: {final_name} ({len(operations)} 步)")
-        QMessageBox.information(self, _("controller_tab.import_share_code"), msg)
-
-    def on_import_pulse(self):
-        """选择 .pulse 文件并导入为自定义波形，追加到 A/B 波形下拉框末尾"""
-        file_path, _ = QFileDialog.getOpenFileName(
-            self, _("controller_tab.import_pulse_dialog"), "",
-            _("controller_tab.pulse_file_filter") + " (*.pulse);;All Files (*)"
-        )
-        if not file_path:
-            return
-
-        result = import_pulse_file(file_path)
-        if not result.success:
-            logger.error(f"导入波形失败 {file_path}: {result.errors}")
-            QMessageBox.warning(self, _("controller_tab.import_failed"),
-                                chr(10).join(result.errors) or _("controller_tab.import_failed"))
-            return
-
-        # 重名自动追加 -2/-3...
-        final_name = dedupe_name(result.name, PULSE_NAME)
-
-        try:
-            index = register_imported_pulse(final_name, result.operations)
-        except ValueError as e:
-            QMessageBox.warning(self, _("controller_tab.import_failed"), str(e))
-            return
-
-        # 同步追加到两个下拉框
-        for combobox in (self.pulse_mode_a_combobox, self.pulse_mode_b_combobox):
-            combobox.blockSignals(True)
-            combobox.addItem(final_name)
-            combobox.blockSignals(False)
-
-        # 持久化（若主窗口支持保存）
-        self._save_imported_pulse(final_name, result.operations)
-
-        warn_text = chr(10).join(result.warnings)
-        msg = _("controller_tab.import_ok").format(name=final_name, steps=result.duration_steps)
-        if warn_text:
-            msg += chr(10) + warn_text
-        logger.info(f"导入波形成功: {final_name} ({result.duration_steps} 步)")
-        QMessageBox.information(self, _("controller_tab.import_pulse"), msg)
-
-    def _save_imported_pulse(self, name, operations):
-        """把导入波形写入 settings.yml，重启后自动恢复"""
-        try:
-            settings = self.main_window.settings
-            imported = settings.setdefault('imported_pulses', [])
-            imported.append({
-                'name': name,
-                'operations': [[list(freq), list(strength)] for freq, strength in operations],
-            })
-            if hasattr(self.main_window, 'save_settings'):
-                self.main_window.save_settings()
-        except Exception as e:
-            logger.error(f"保存导入波形失败: {e}")
+        if self.main_window.controller is not None and PULSE_NAME:
+            self.main_window.controller.pulse_mode_a = self.pulse_mode_a_combobox.currentIndex()
+            self.main_window.controller.pulse_mode_b = self.pulse_mode_b_combobox.currentIndex()
 
     def restore_imported_pulses(self):
         """启动时从 settings.yml 恢复导入波形"""
@@ -648,8 +339,6 @@ class ControllerSettingsTab(QWidget):
         combobox = self.pulse_mode_a_combobox if channel == Channel.A else self.pulse_mode_b_combobox
         if 0 <= pulse_index < combobox.count():
             self._set_widget_silently(combobox, combobox.setCurrentIndex, pulse_index)
-            if channel == Channel.A:
-                self._update_pulse_preview()
 
     def _on_controller_chatbox_status_changed(self, enabled):
         self._set_widget_silently(
@@ -954,28 +643,11 @@ class ControllerSettingsTab(QWidget):
         
         self.enable_chatbox_status_checkbox.setText(_("controller_tab.enable_chatbox"))
         self.chatbox_compact_checkbox.setText(_("controller_tab.chatbox_compact"))
+        self.pulse_mode_a_label.setText(f"A {_('controller_tab.waveform')}:")
+        self.pulse_mode_b_label.setText(f"B {_('controller_tab.waveform')}:")
+        self.strength_step_label.setText(_("controller_tab.strength_step") + ":")
+        self.adjust_strength_step_label.setText(_("controller_tab.adjust_step") + ":")
         self.idle_timeout_label.setText(_("controller_tab.idle_timeout") + ":")
-        self.import_pulse_button.setText(_("controller_tab.import_pulse"))
-        self.export_share_code_button.setText(_("controller_tab.export_share_code"))
-        self.import_share_code_button.setText(_("controller_tab.import_share_code"))
-        self.record_start_button.setText(_("controller_tab.record_start"))
-        self.record_stop_button.setText(_("controller_tab.record_stop"))
-        self.record_save_button.setText(_("controller_tab.record_save"))
-        self.playback_load_button.setText(_("controller_tab.playback_load"))
-        self.playback_start_button.setText(_("controller_tab.playback_start"))
-        self.playback_stop_button.setText(_("controller_tab.playback_stop"))
-        self.osc_debug_overlay_checkbox.setText(_("controller_tab.osc_debug_overlay"))
-        
-        # 更新步长标签
-        for i in range(self.controller_form.rowCount()):
-            label_item = self.controller_form.itemAt(i, QFormLayout.LabelRole)
-            if label_item and label_item.widget():
-                label_widget = label_item.widget()
-                if isinstance(label_widget, QLabel):
-                    if label_widget.text().startswith("强度步长"):
-                        label_widget.setText(_("controller_tab.strength_step") + ":")
-                    elif label_widget.text().startswith("调节步长"):
-                        label_widget.setText(_("controller_tab.adjust_step") + ":")
         
         # 更新命令控制复选框文本
         self.enable_gui_commands_checkbox.setText(_("controller_tab.enable_gui_control"))

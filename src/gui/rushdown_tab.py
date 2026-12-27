@@ -65,20 +65,20 @@ class RushdownTab(QWidget):
         self.damage_group.setEnabled(False)
         self.damage_layout = QFormLayout()
 
-        # 顶部开关与状态行
+        # 顶部开关与状态行（与 ToN 顶部行一致：无末尾 stretch，均匀分布）
         self.top_row_layout = QHBoxLayout()
         self.enable_checkbox = QCheckBox(_("rushdown_tab.enable"))
         self.enable_checkbox.stateChanged.connect(self.toggle_linkage)
-        self.top_row_layout.addWidget(self.enable_checkbox)
+        self.top_row_layout.addWidget(self.enable_checkbox, 1)
 
         self._watcher_state = "stopped"
         self._watcher_detail = ""
         self.status_label = QLabel()
-        self.top_row_layout.addWidget(self.status_label)
-        self.top_row_layout.addStretch()
+        self.status_label.setAlignment(Qt.AlignCenter)
+        self.top_row_layout.addWidget(self.status_label, 1)
         self.damage_layout.addRow(self.top_row_layout)
 
-        # 实时游戏信息行（玩家 / 波次 / 血量护甲 / 最近受击）
+        # 实时游戏信息行（玩家 / 波次 / 血量护甲 / 最近受击，均匀分布居中对齐）
         self.info_row_layout = QHBoxLayout()
         self._player_name = ""
         self._current_wave = 0
@@ -88,12 +88,14 @@ class RushdownTab(QWidget):
         self._last_hit_text = ""
 
         self.player_label = QLabel()
+        self.player_label.setAlignment(Qt.AlignCenter)
         self.vitals_label = QLabel()
+        self.vitals_label.setAlignment(Qt.AlignCenter)
         self.last_hit_label = QLabel()
-        self.info_row_layout.addWidget(self.player_label)
-        self.info_row_layout.addWidget(self.vitals_label)
-        self.info_row_layout.addWidget(self.last_hit_label)
-        self.info_row_layout.addStretch()
+        self.last_hit_label.setAlignment(Qt.AlignCenter)
+        self.info_row_layout.addWidget(self.player_label, 1)
+        self.info_row_layout.addWidget(self.vitals_label, 1)
+        self.info_row_layout.addWidget(self.last_hit_label, 1)
         self.damage_layout.addRow(self.info_row_layout)
 
         # 作用通道 + 核心玩法开关（第 1 排）

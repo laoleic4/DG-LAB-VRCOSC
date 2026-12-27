@@ -1,12 +1,16 @@
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
-                               QLineEdit, QCheckBox, QLabel, QListWidget, QListWidgetItem, QAbstractItemView, QSlider)
-from PySide6.QtCore import Qt, Signal, QLocale
+                               QLineEdit, QCheckBox, QLabel, QListWidget, QListWidgetItem,
+                               QAbstractItemView, QSlider, QMenu, QDialog, QTableWidget,
+                               QTableWidgetItem, QHeaderView, QMessageBox)
+from PySide6.QtCore import Qt, Signal, QLocale, QTimer
+import copy
 import logging
 import yaml
 import os
 
 from i18n import translate as _
 from config import get_config_file_path
+from osc_presets import OSC_PRESET_TEMPLATES, get_preset_by_id
 
 logger = logging.getLogger(__name__)
 
@@ -27,16 +31,29 @@ class OSCParametersTab(QWidget):
         self.address_list_widget.setSelectionMode(QAbstractItemView.SingleSelection)
         self.layout.addWidget(self.address_list_widget)
 
-        # Buttons to add and remove addresses
+        # Buttons to add, remove, import presets, and capture live addresses
         self.button_layout = QHBoxLayout()
         self.add_button = QPushButton(_("osc_tab.add"))
         self.remove_button = QPushButton(_("osc_tab.remove"))
+        self.preset_button = QPushButton(_("osc_tab.import_preset"))
+        self.capture_button = QPushButton(_("osc_tab.live_capture"))
+
+        self.preset_menu = QMenu(self)
+        self._rebuild_preset_menu()
+        self.preset_button.setMenu(self.preset_menu)
+
         self.button_layout.addWidget(self.add_button)
         self.button_layout.addWidget(self.remove_button)
+        self.button_layout.addWidget(self.preset_button)
+        self.button_layout.addWidget(self.capture_button)
+        self.osc_debug_overlay_checkbox = QCheckBox(_("controller_tab.osc_debug_overlay"))
+        self.osc_debug_overlay_checkbox.toggled.connect(self.on_toggle_osc_debug)
+        self.button_layout.addWidget(self.osc_debug_overlay_checkbox)
         self.layout.addLayout(self.button_layout)
 
         self.add_button.clicked.connect(self.add_address)
         self.remove_button.clicked.connect(self.remove_address)
+        self.capture_button.clicked.connect(self.open_live_capture_dialog)
 
         # Load existing addresses
         self.addresses = []
@@ -254,17 +271,208 @@ class OSCParametersTab(QWidget):
             and (entry['channels'].get('A', False) or entry['channels'].get('B', False))
         ]
 
+    def _rebuild_preset_menu(self):
+        self.preset_menu.clear()
+        for preset in OSC_PRESET_TEMPLATES:
+            action = self.preset_menu.addAction(_(preset["title_key"]))
+            preset_id = preset["id"]
+            action.triggered.connect(lambda _checked=False, pid=preset_id: self.import_preset(pid))
+
+    def add_address_entry(self, address: str, channels=None, mapping_ranges=None,
+                          deadzone: int = 0, curve: str = "linear") -> bool:
+        """添加一条具名 OSC 地址（自动按地址去重，返回是否新增）"""
+        clean_addr = (address or "").strip()
+        if not clean_addr:
+            return False
+        self.sync_ui_to_model()
+        existing = {entry.get("address", "").strip() for entry in self.addresses}
+        if clean_addr in existing:
+            return False
+
+        entry = {
+            'address': clean_addr,
+            'channels': copy.deepcopy(channels) if isinstance(channels, dict) else {'A': True, 'B': False},
+            'mapping_ranges': copy.deepcopy(mapping_ranges) if isinstance(mapping_ranges, dict) else {
+                'A': {'min': 0, 'max': 100},
+                'B': {'min': 0, 'max': 100},
+            },
+            'deadzone': int(deadzone),
+            'curve': curve or 'linear',
+        }
+        self.addresses.append(entry)
+        self.populate_address_list()
+        self.save_addresses()
+        self.addresses_updated.emit()
+        return True
+
+    def import_preset(self, preset_id: str, show_message: bool = True) -> int:
+        """按预设 ID 批量导入非重复 OSC 地址，返回新增条目数量"""
+        preset = get_preset_by_id(preset_id)
+        if not preset:
+            return 0
+        self.sync_ui_to_model()
+        existing = {entry.get("address", "").strip() for entry in self.addresses}
+        added = 0
+        for raw in preset["entries"]:
+            addr = raw["address"].strip()
+            if addr and addr not in existing:
+                self.addresses.append(copy.deepcopy(raw))
+                existing.add(addr)
+                added += 1
+        if added > 0:
+            self.populate_address_list()
+            self.save_addresses()
+            self.addresses_updated.emit()
+            logger.info(f"导入 OSC 预设 '{preset_id}'，新增 {added} 条地址")
+        if show_message:
+            QMessageBox.information(
+                self,
+                _("osc_tab.import_preset"),
+                _("osc_tab.preset_imported").format(count=added),
+            )
+        return added
+
+    def on_toggle_osc_debug(self, checked):
+        """开关屏幕左上角的 OSC 消息调试浮层"""
+        net_tab = getattr(self.main_window, 'network_config_tab', None)
+        if net_tab is not None and hasattr(net_tab, 'toggle_osc_debug_overlay'):
+            net_tab.toggle_osc_debug_overlay(checked)
+        else:
+            logger.warning("network_config_tab 尚未初始化，无法开关调试浮层")
+
+    def open_live_capture_dialog(self):
+        """打开实时 OSC 地址捕获选择器"""
+        net_tab = getattr(self.main_window, 'network_config_tab', None)
+        capture_store = getattr(net_tab, 'osc_capture_store', None)
+        dialog = OSCLiveCaptureDialog(capture_store, self.add_address_entry, parent=self)
+        dialog.exec()
+
     def update_ui_texts(self):
         """更新所有UI文本为当前语言"""
         # 更新按钮文本
         self.add_button.setText(_("osc_tab.add"))
         self.remove_button.setText(_("osc_tab.remove"))
+        self.preset_button.setText(_("osc_tab.import_preset"))
+        self.capture_button.setText(_("osc_tab.live_capture"))
+        self.osc_debug_overlay_checkbox.setText(_("controller_tab.osc_debug_overlay"))
+        self._rebuild_preset_menu()
         
         # 更新各个地址项的UI
         for i in range(self.address_list_widget.count()):
             widget = self.address_list_widget.itemWidget(self.address_list_widget.item(i))
             if isinstance(widget, OSCAddressWidget):
                 widget.update_ui_texts()
+
+
+class OSCLiveCaptureDialog(QDialog):
+    """实时捕获的 VRChat OSC 地址选取对话框"""
+
+    def __init__(self, capture_store, on_add_callback, parent=None):
+        super().__init__(parent)
+        self._capture_store = capture_store
+        self._on_add_callback = on_add_callback
+        self.setWindowTitle(_("osc_tab.capture_title"))
+        self.resize(620, 420)
+
+        layout = QVBoxLayout(self)
+
+        hint = QLabel(_("osc_tab.capture_hint"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #888888;")
+        layout.addWidget(hint)
+
+        filter_row = QHBoxLayout()
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText(_("osc_tab.capture_filter_placeholder"))
+        self.filter_edit.textChanged.connect(self.refresh_table)
+        filter_row.addWidget(self.filter_edit, 1)
+
+        self.clear_btn = QPushButton(_("osc_tab.capture_clear"))
+        self.clear_btn.clicked.connect(self._on_clear)
+        filter_row.addWidget(self.clear_btn)
+        layout.addLayout(filter_row)
+
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels([
+            _("osc_tab.capture_col_address"),
+            _("osc_tab.capture_col_value"),
+            _("osc_tab.capture_col_count"),
+        ])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.cellDoubleClicked.connect(lambda _r, _c: self._on_add_selected())
+        layout.addWidget(self.table, 1)
+
+        btn_row = QHBoxLayout()
+        self.status_label = QLabel("")
+        btn_row.addWidget(self.status_label, 1)
+
+        self.add_selected_btn = QPushButton(_("osc_tab.capture_add_selected"))
+        self.add_selected_btn.clicked.connect(self._on_add_selected)
+        btn_row.addWidget(self.add_selected_btn)
+
+        self.close_btn = QPushButton(_("osc_tab.capture_close"))
+        self.close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.close_btn)
+        layout.addLayout(btn_row)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self.refresh_table)
+        self._timer.start()
+        self.refresh_table()
+
+    def refresh_table(self):
+        if self._capture_store is None:
+            self.table.setRowCount(0)
+            self.status_label.setText(_("osc_tab.capture_empty"))
+            return
+        selected_addr = self._selected_address()
+        rows = self._capture_store.snapshot(self.filter_edit.text())
+        self.table.setRowCount(len(rows))
+        reselect_row = -1
+        for i, entry in enumerate(rows):
+            addr = entry["address"]
+            if addr == selected_addr:
+                reselect_row = i
+            self.table.setItem(i, 0, QTableWidgetItem(addr))
+            self.table.setItem(i, 1, QTableWidgetItem(str(entry["value"])))
+            self.table.setItem(i, 2, QTableWidgetItem(str(entry["count"])))
+        if reselect_row >= 0:
+            self.table.selectRow(reselect_row)
+        self.status_label.setText(
+            _("osc_tab.capture_count").format(count=len(rows)) if rows else _("osc_tab.capture_empty")
+        )
+
+    def _selected_address(self) -> str:
+        row = self.table.currentRow()
+        if row < 0:
+            return ""
+        item = self.table.item(row, 0)
+        return item.text() if item else ""
+
+    def _on_add_selected(self):
+        addr = self._selected_address()
+        if not addr:
+            return
+        added = self._on_add_callback(addr)
+        if added:
+            self.status_label.setText(_("osc_tab.capture_added").format(address=addr))
+        else:
+            self.status_label.setText(_("osc_tab.capture_duplicate").format(address=addr))
+
+    def _on_clear(self):
+        if self._capture_store is not None:
+            self._capture_store.clear()
+        self.refresh_table()
+
+    def closeEvent(self, event):
+        self._timer.stop()
+        super().closeEvent(event)
 
 class OSCAddressWidget(QWidget):
     addressChanged = Signal()

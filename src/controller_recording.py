@@ -18,6 +18,7 @@ from recording import (
     BaseRecordHandler,
     FramesEventType,
     PlaybackMode,
+    PlaybackState,
     RecordingSnapshot,
     RecordingSession,
 )
@@ -84,25 +85,32 @@ class ControllerPlaybackHandler(BasePlaybackHandler):
 
     # ---- 内部回放循环 ----
 
-    async def _start_playback(self, snapshots) -> None:
-        self._position = 0
+    async def _start_playback(self, snapshots, start_index: int = 0) -> None:
+        self._position = max(0, min(start_index, max(len(snapshots) - 1, 0)))
         self._stop_event.clear()
-        self._play_task = asyncio.create_task(self._play_loop(list(snapshots)))
+        self._play_task = asyncio.create_task(self._play_loop(list(snapshots), start_index=self._position))
 
-    async def _play_loop(self, snapshots) -> None:
+    async def _play_loop(self, snapshots, start_index: int = 0) -> None:
         """按 100ms/帧 推进快照序列"""
         try:
+            current_start = max(0, start_index)
             while not self._stop_event.is_set():
-                for i, snapshot in enumerate(snapshots):
+                for i in range(current_start, len(snapshots)):
                     if self._stop_event.is_set():
                         return
+                    if getattr(self._controller, "emergency_active", False):
+                        self._stop_event.set()
+                        self._transition_state(PlaybackState.IDLE)
+                        return
                     self._position = i
-                    await self._send_snapshot(snapshot)
+                    await self._send_snapshot(snapshots[i])
+                    self.on_progress_changed()
                     try:
                         await asyncio.wait_for(self._stop_event.wait(), timeout=SNAPSHOT_INTERVAL_MS / 1000)
                     except asyncio.TimeoutError:
                         pass
 
+                current_start = 0
                 # 一个循环播完
                 if self._mode == PlaybackMode.ONCE:
                     self._stop_event.set()
@@ -120,6 +128,8 @@ class ControllerPlaybackHandler(BasePlaybackHandler):
 
     async def _send_snapshot(self, snapshot: RecordingSnapshot) -> None:
         """把单个快照下发给设备"""
+        if getattr(self._controller, "emergency_active", False):
+            return
         client = self._controller.client
         if client is None:
             return
@@ -146,13 +156,12 @@ class ControllerPlaybackHandler(BasePlaybackHandler):
             self._play_task = None
 
     async def _pause_playback(self) -> None:
-        await self._stop_playback()
         self._paused_position = self._position
+        await self._stop_playback()
 
     async def _resume_playback(self) -> None:
-        await self._start_playback(self._session.snapshots)
-        # 恢复到暂停前的位置附近
-        self._position = getattr(self, "_paused_position", 0)
+        resume_pos = getattr(self, "_paused_position", 0)
+        await self._start_playback(self._session.snapshots, start_index=resume_pos)
 
     async def _seek_to_position(self, position: int) -> None:
         self._position = position
