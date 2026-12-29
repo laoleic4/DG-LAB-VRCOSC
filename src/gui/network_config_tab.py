@@ -953,6 +953,12 @@ class NetworkConfigTab(QWidget):
             rushdown_tab = getattr(self.main_window, 'rushdown_tab', None)
             if rushdown_tab is not None:
                 rushdown_tab.damage_group.setEnabled(True)
+            ecliptica_tab = getattr(self.main_window, 'ecliptica_tab', None)
+            if ecliptica_tab is not None:
+                ecliptica_tab.damage_group.setEnabled(True)
+            cheese_tab = getattr(self.main_window, 'cheese_shocking_tab', None)
+            if cheese_tab is not None:
+                cheese_tab.damage_group.setEnabled(True)
             # 仅在离线->在线跃迁时同步整页 UI，避免每次收到强度回报都反复刷新
             if not was_online:
                 self.main_window.controller_settings_tab.sync_from_controller()
@@ -973,6 +979,12 @@ class NetworkConfigTab(QWidget):
             rushdown_tab = getattr(self.main_window, 'rushdown_tab', None)
             if rushdown_tab is not None:
                 rushdown_tab.damage_group.setEnabled(False)
+            ecliptica_tab = getattr(self.main_window, 'ecliptica_tab', None)
+            if ecliptica_tab is not None:
+                ecliptica_tab.damage_group.setEnabled(False)
+            cheese_tab = getattr(self.main_window, 'cheese_shocking_tab', None)
+            if cheese_tab is not None:
+                cheese_tab.damage_group.setEnabled(False)
         self.connection_status_label.adjustSize()  # 根据内容调整标签大小
         if hasattr(self.main_window, 'refresh_tray_ui'):
             self.main_window.refresh_tray_ui()

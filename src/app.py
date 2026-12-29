@@ -24,6 +24,8 @@ from gui.recording_tab import RecordingTab
 from gui.game_integration_tab import GameIntegrationTab
 from gui.ton_damage_system_tab import TonDamageSystemTab
 from gui.rushdown_tab import RushdownTab
+from gui.ecliptica_tab import EclipticaTab
+from gui.cheese_shocking_tab import CheeseShockingTab
 from gui.log_viewer_tab import LogViewerTab
 from gui.osc_parameters import OSCParametersTab
 from gui.sps_config_tab import SPSConfigTab
@@ -87,7 +89,14 @@ class MainWindow(QMainWindow):
         self.recording_tab = RecordingTab(self)
         self.ton_damage_system_tab = TonDamageSystemTab(self)
         self.rushdown_tab = RushdownTab(self)
-        self.game_integration_tab = GameIntegrationTab(self.ton_damage_system_tab, self.rushdown_tab)
+        self.ecliptica_tab = EclipticaTab(self)
+        self.cheese_shocking_tab = CheeseShockingTab(self)
+        self.game_integration_tab = GameIntegrationTab(
+            self.ton_damage_system_tab,
+            self.rushdown_tab,
+            self.ecliptica_tab,
+            self.cheese_shocking_tab,
+        )
         self.log_viewer_tab = LogViewerTab(self)
         self.osc_parameters_tab = OSCParametersTab(self)
         self.sps_config_tab = SPSConfigTab(self)
@@ -162,6 +171,8 @@ class MainWindow(QMainWindow):
         self.emergency_latched = True
         self.ton_damage_system_tab.on_emergency_stop()
         self.rushdown_tab.on_emergency_stop()
+        self.ecliptica_tab.on_emergency_stop()
+        self.cheese_shocking_tab.on_emergency_stop()
         self.recording_tab.on_emergency_stop()
         if self.controller is not None:
             asyncio.ensure_future(self.controller.emergency_stop(source))
@@ -203,6 +214,8 @@ class MainWindow(QMainWindow):
         if self.emergency_latched:
             self.ton_damage_system_tab.on_emergency_stop()
             self.rushdown_tab.on_emergency_stop()
+            self.ecliptica_tab.on_emergency_stop()
+            self.cheese_shocking_tab.on_emergency_stop()
             self.recording_tab.on_emergency_stop()
         self.refresh_emergency_ui()
 
@@ -321,13 +334,23 @@ class MainWindow(QMainWindow):
                 )
             return
 
-        for tab in (self.controller_settings_tab, self.ton_damage_system_tab, self.rushdown_tab):
+        for tab in (
+            self.controller_settings_tab,
+            self.ton_damage_system_tab,
+            self.rushdown_tab,
+            self.ecliptica_tab,
+            self.cheese_shocking_tab,
+        ):
             timer = getattr(tab, '_persist_timer', None)
             if timer is not None and timer.isActive():
                 timer.stop()
                 tab.persist_settings()
         if hasattr(self, 'rushdown_tab'):
             self.rushdown_tab.stop_linkage()
+        if hasattr(self, 'ecliptica_tab'):
+            self.ecliptica_tab.stop_linkage()
+        if hasattr(self, 'cheese_shocking_tab'):
+            self.cheese_shocking_tab.stop_linkage()
         if hasattr(self, 'recording_tab'):
             self.recording_tab.on_emergency_stop()
         if getattr(self, 'emergency_hotkey', None) is not None:
