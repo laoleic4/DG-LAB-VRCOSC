@@ -28,7 +28,7 @@
 
 **补充说明：**
 
-- 面板控制功能需要在 Booth 购买 [声音面板](https://booth.pm/zh-cn/items/5950846) 后将资源导入工程，再导入本项目提供的修改包，将修改包内提供的 prefab 安装到您的 avatar 中。此处的修改包发布已获取 [ VRサウンドパッド ] 原作者授权。
+- 面板控制功能需要在 Booth 购买 [声音面板](https://booth.pm/zh-cn/items/5950846) 后将资源导入工程，再导入本项目提供的修改包（[DG-LAB_SoundPad_Mod_240930.unitypackage](https://github.com/ccvrc/DG-LAB-VRCOSC/releases/download/v0.4.8/DG-LAB_SoundPad_Mod_240930.unitypackage)），将修改包内提供的 prefab 安装到您的 avatar 中。此处的修改包发布已获取 [ VRサウンドパッド ] 原作者授权。
 - 如果需要缩短对 ToN 游戏状态的响应时间，可以调整 ToNSaveManager 设置中的 **常规-设置更新速率**，将更新速率设置为 100ms（默认为 1000ms，根据实际情况调整）。
 
 
@@ -64,10 +64,6 @@ Actions 构建会同时保存在 [工作流 Artifacts](https://github.com/laolei
 ## 问题反馈
 
 如果在使用过程中遇到问题，欢迎在 [Issues](https://github.com/laoleic4/DG-LAB-VRCOSC/issues) 中提出（本项目基于 [ccvrc/DG-LAB-VRCOSC](https://github.com/ccvrc/DG-LAB-VRCOSC) 持续开发）。
-
-访问[问题收集表](https://qiz80xlgzfj.feishu.cn/base/Db7KbBBmfaQmoXsk2BGcBddrnoc?table=tbl2hzoJWjaUkyyT&view=vewMnpNgGD)以查看当前收集到的BUG。
-
-可以加入VRChat的游戏内群组 [DG-LAB-VRCOSC](https://vrc.group/CCVRC.1997) 来接收软件的更新动态。
 
 ## 注意事项
 

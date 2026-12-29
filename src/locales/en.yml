@@ -385,3 +385,14 @@ emergency:
   release: "Release E-STOP (output locked)"
   tooltip_global: "Immediately set A/B intensity to 0 and lock output. Global hotkey {hotkey} (works in game); the avatar parameter DGLAB/Panic also triggers it."
   tooltip_local: "Immediately set A/B intensity to 0 and lock output. Hotkey {hotkey} (global registration failed, only works in this window); the avatar parameter DGLAB/Panic also triggers it."
+
+tray:
+  minimize_to_tray: "Minimize to system tray on close"
+  show_window: "Show Window"
+  hide_window: "Hide to Tray"
+  quit: "Quit"
+  minimized_title: "Minimized to System Tray"
+  minimized_message: "DG-LAB-VRCOSC is still running in the background. Right-click the tray icon for E-STOP or Quit."
+  status_online: "Status: Connected"
+  status_offline: "Status: Disconnected"
+  status_emergency: "Status: E-STOP Locked"

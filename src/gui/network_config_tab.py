@@ -226,6 +226,11 @@ class NetworkConfigTab(QWidget):
 
         self.language_layout.addWidget(self.language_label)
         self.language_layout.addWidget(self.language_combo)
+        self.language_layout.addSpacing(16)
+        self.minimize_to_tray_checkbox = QCheckBox(str(_("tray.minimize_to_tray")))
+        self.minimize_to_tray_checkbox.setChecked(bool(self.main_window.settings.get('minimize_to_tray', True)))
+        self.minimize_to_tray_checkbox.toggled.connect(self.on_minimize_to_tray_changed)
+        self.language_layout.addWidget(self.minimize_to_tray_checkbox)
         self.language_layout.addStretch()  # 添加弹性空间
 
         # 将左侧配置布局添加到内容布局（与右侧 1:1 分栏）
@@ -303,6 +308,10 @@ class NetworkConfigTab(QWidget):
 
             save_settings(self.main_window.settings)
             logger.info("Network settings saved.")
+
+    def on_minimize_to_tray_changed(self, checked: bool):
+        self.main_window.settings['minimize_to_tray'] = bool(checked)
+        save_settings(self.main_window.settings)
 
     def on_language_changed(self):
         """处理语言选择变更，直接生效"""
@@ -949,6 +958,8 @@ class NetworkConfigTab(QWidget):
             if rushdown_tab is not None:
                 rushdown_tab.damage_group.setEnabled(False)
         self.connection_status_label.adjustSize()  # 根据内容调整标签大小
+        if hasattr(self.main_window, 'refresh_tray_ui'):
+            self.main_window.refresh_tray_ui()
 
     def update_osc_mappings(self, controller=None):
         if controller is None:
@@ -1160,6 +1171,7 @@ class NetworkConfigTab(QWidget):
 
         # 更新语言标签
         self.language_label.setText(str(_("main.settings.language")) + ":")
+        self.minimize_to_tray_checkbox.setText(str(_("tray.minimize_to_tray")))
 
         # 更新复选框和按钮文本
         self.enable_remote_checkbox.setText(str(_("network_tab.enable_remote")))

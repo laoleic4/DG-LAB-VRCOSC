@@ -34,6 +34,7 @@ DEFAULT_SETTINGS = {
     'update_channel': 'release',
     'language': 'zh',  # 添加默认语言设置
     'auto_update': True,
+    'minimize_to_tray': True,
     # 全局急停快捷键（格式如 Ctrl+Alt+F12），窗口不在前台时也有效
     'emergency_hotkey': 'Ctrl+Alt+F12',
     # 连接方式：'websocket'（DG-Lab App 扫码）、'bluetooth'（V3 蓝牙直连）或 'bluetooth_v2'（V2 蓝牙直连）

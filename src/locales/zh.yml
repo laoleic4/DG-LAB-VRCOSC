@@ -385,3 +385,14 @@ emergency:
   release: "解除急停（已锁定输出）"
   tooltip_global: "立即将 A/B 强度归零并锁定输出。全局快捷键 {hotkey}（游戏中也有效），游戏内参数 DGLAB/Panic 也可触发。"
   tooltip_local: "立即将 A/B 强度归零并锁定输出。快捷键 {hotkey}（全局注册失败，仅程序窗口内有效），游戏内参数 DGLAB/Panic 也可触发。"
+
+tray:
+  minimize_to_tray: "关闭窗口时最小化到系统托盘"
+  show_window: "显示主窗口"
+  hide_window: "隐藏到托盘"
+  quit: "退出程序"
+  minimized_title: "已最小化到系统托盘"
+  minimized_message: "DG-LAB-VRCOSC 仍在后台运行，右键托盘图标可快速急停或退出。"
+  status_online: "状态：已连接"
+  status_offline: "状态：未连接"
+  status_emergency: "状态：急停已锁定"

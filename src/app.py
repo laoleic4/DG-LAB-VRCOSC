@@ -1,7 +1,10 @@
 import sys
 import asyncio
 import os
-from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget, QMessageBox, QPushButton
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QTabWidget, QMessageBox, QPushButton,
+    QSystemTrayIcon, QMenu,
+)
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtCore import Qt
 from qasync import QEventLoop
@@ -69,6 +72,9 @@ class MainWindow(QMainWindow):
         # 急停锁定状态保存在主窗口，设备重连、控制器重建后依然生效
         self.emergency_latched = False
         self._controller_signal_connections = []
+        self._force_quit = False
+        self._tray_hint_shown = False
+        self.tray_icon = None
 
         # Create the tab widget
         self.tab_widget = QTabWidget()
@@ -108,6 +114,7 @@ class MainWindow(QMainWindow):
         self.emergency_button.clicked.connect(self.on_emergency_button_clicked)
         self.tab_widget.setCornerWidget(self.emergency_button, Qt.TopRightCorner)
         self.setup_emergency_hotkey()
+        self.setup_system_tray()
         self.refresh_emergency_ui()
 
         # Setup logging to the log viewer
@@ -210,8 +217,110 @@ class MainWindow(QMainWindow):
                 "QPushButton { background-color: #d9534f; color: white; font-weight: bold; padding: 4px 12px; }")
         tip_key = "emergency.tooltip_global" if getattr(self, 'emergency_hotkey_global', False) else "emergency.tooltip_local"
         self.emergency_button.setToolTip(_(tip_key).format(hotkey=self.emergency_hotkey_text))
+        self.refresh_tray_ui()
+
+    # ==================== 系统托盘 ====================
+
+    def setup_system_tray(self):
+        """初始化系统托盘图标与右键快捷菜单（含急停/显示/退出）"""
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray_icon = None
+            return
+        self.tray_icon = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray_menu = QMenu(self)
+
+        self.tray_status_action = self.tray_menu.addAction("")
+        self.tray_status_action.setEnabled(False)
+        self.tray_menu.addSeparator()
+
+        self.tray_toggle_action = self.tray_menu.addAction("")
+        self.tray_toggle_action.triggered.connect(self.toggle_window_visibility)
+
+        self.tray_emergency_action = self.tray_menu.addAction("")
+        self.tray_emergency_action.triggered.connect(self.on_emergency_button_clicked)
+
+        self.tray_menu.addSeparator()
+
+        self.tray_quit_action = self.tray_menu.addAction("")
+        self.tray_quit_action.triggered.connect(self.quit_application)
+
+        self.tray_icon.setContextMenu(self.tray_menu)
+        self.tray_icon.activated.connect(self._on_tray_activated)
+        self.tray_icon.show()
+        self.refresh_tray_ui()
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.restore_from_tray()
+
+    def restore_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.refresh_tray_ui()
+
+    def toggle_window_visibility(self):
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.restore_from_tray()
+        self.refresh_tray_ui()
+
+    def refresh_tray_ui(self):
+        """同步更新托盘菜单文案、急停状态与悬停提示"""
+        if getattr(self, 'tray_icon', None) is None:
+            return
+        if self.emergency_latched:
+            status_text = _("tray.status_emergency")
+            emergency_label = _("emergency.release")
+        elif self.app_status_online:
+            status_text = _("tray.status_online")
+            emergency_label = f"{_('emergency.button')} ({self.emergency_hotkey_text})"
+        else:
+            status_text = _("tray.status_offline")
+            emergency_label = f"{_('emergency.button')} ({self.emergency_hotkey_text})"
+
+        battery = getattr(self.controller, 'battery_level', None) if self.controller is not None else None
+        if battery is not None:
+            status_text = f"{status_text} · {_('bluetooth.battery')}: {battery}%"
+
+        self.tray_status_action.setText(status_text)
+        self.tray_toggle_action.setText(
+            _("tray.hide_window") if self.isVisible() else _("tray.show_window")
+        )
+        self.tray_emergency_action.setText(emergency_label)
+        self.tray_quit_action.setText(_("tray.quit"))
+        self.tray_icon.setToolTip(f"{_('main.title')}\n{status_text}")
+
+    def quit_application(self):
+        """从托盘菜单彻底退出程序"""
+        self._force_quit = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def closeEvent(self, event):
+        minimize_to_tray = bool(self.settings.get('minimize_to_tray', True))
+        if (
+            not self._force_quit
+            and minimize_to_tray
+            and getattr(self, 'tray_icon', None) is not None
+            and self.tray_icon.isVisible()
+        ):
+            event.ignore()
+            self.hide()
+            self.refresh_tray_ui()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self.tray_icon.showMessage(
+                    _("tray.minimized_title"),
+                    _("tray.minimized_message"),
+                    QSystemTrayIcon.Information,
+                    3000,
+                )
+            return
+
         for tab in (self.controller_settings_tab, self.ton_damage_system_tab, self.rushdown_tab):
             timer = getattr(tab, '_persist_timer', None)
             if timer is not None and timer.isActive():
@@ -223,6 +332,8 @@ class MainWindow(QMainWindow):
             self.recording_tab.on_emergency_stop()
         if getattr(self, 'emergency_hotkey', None) is not None:
             self.emergency_hotkey.unregister()
+        if getattr(self, 'tray_icon', None) is not None:
+            self.tray_icon.hide()
         super().closeEvent(event)
 
     def limit_log_lines(self, max_lines=500):

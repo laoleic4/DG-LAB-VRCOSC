@@ -385,3 +385,14 @@ emergency:
   release: "緊急停止を解除（出力ロック中）"
   tooltip_global: "A/B の強度を即座に 0 にして出力をロックします。グローバルホットキー {hotkey}（ゲーム中も有効）、アバターパラメータ DGLAB/Panic でも発動します。"
   tooltip_local: "A/B の強度を即座に 0 にして出力をロックします。ホットキー {hotkey}（グローバル登録に失敗したためこのウィンドウ内のみ有効）、アバターパラメータ DGLAB/Panic でも発動します。"
+
+tray:
+  minimize_to_tray: "閉じる時にシステムトレイへ最小化"
+  show_window: "メインウィンドウを表示"
+  hide_window: "トレイに隠す"
+  quit: "終了"
+  minimized_title: "システムトレイに最小化しました"
+  minimized_message: "DG-LAB-VRCOSC はバックグラウンドで動作中です。トレイアイコンを右クリックして緊急停止や終了ができます。"
+  status_online: "状態：接続済み"
+  status_offline: "状態：未接続"
+  status_emergency: "状態：緊急停止ロック中"
