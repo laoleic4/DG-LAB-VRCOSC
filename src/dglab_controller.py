@@ -913,7 +913,7 @@ class DGLabController:
                 nxt.channel == latest.channel
                 and nxt.operation == StrengthOperationType.SET_TO
                 and self._is_command_enabled(nxt)
-                and nxt.timestamp >= latest.timestamp
+                and (nxt.timestamp, nxt.seq) >= (latest.timestamp, latest.seq)
             ):
                 # 丢弃旧的中间值并标记其 task_done
                 self.command_queue.task_done()

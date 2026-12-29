@@ -18,6 +18,7 @@ command_types.py - 命令类型和命令队列处理
 - 状态一致：所有输出通过统一的处理器执行，确保设备状态与内部模型一致
 """
 
+import itertools
 import time
 import uuid
 from enum import Enum
@@ -29,6 +30,8 @@ class CommandType(Enum):
     TON_COMMAND = 3      # 游戏联动命令
 
 class ChannelCommand:
+    _seq_counter = itertools.count(1)
+
     def __init__(self, command_type, channel, operation, value, source_id=None, timestamp=None):
         self.command_type = command_type  # 命令类型，决定优先级
         self.channel = channel  # 目标通道
@@ -36,9 +39,12 @@ class ChannelCommand:
         self.value = value  # 操作值
         self.source_id = source_id or str(uuid.uuid4())  # 来源标识
         self.timestamp = timestamp or time.time()  # 时间戳
+        self.seq = next(self._seq_counter)  # 单调递增序号，保证同毫秒内严格保序
     
     def __lt__(self, other):
         # 优先级比较函数，用于队列排序
         if self.command_type.value != other.command_type.value:
             return self.command_type.value < other.command_type.value
-        return self.timestamp < other.timestamp  # 同优先级按时间排序 
+        if self.timestamp != other.timestamp:
+            return self.timestamp < other.timestamp  # 同优先级按时间排序
+        return self.seq < other.seq
