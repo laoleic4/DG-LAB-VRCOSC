@@ -1,26 +1,30 @@
 # **DG-LAB-VRCOSC**
 
-这是与 **VRChat** 游戏联动的郊狼 (DG-LAB) **3.0** 设备控制程序，通过 VRChat 游戏内的 avatars 互动和其他事件来控制设备的输出。
+这是与 **VRChat** 游戏联动的郊狼 (DG-LAB) 设备控制程序，通过 VRChat 游戏内的 Avatar 互动、OSC 参数与游戏事件来控制设备输出，支持 **中文 / English / 日本語** 三语界面。
 
-- **兼容设备**：支持通过 WebSocket 控制 DG-LAB APP，以及通过 **蓝牙直连** 控制 DG-LAB 3.0 主机（详见 [docs/bluetooth-port.md](docs/bluetooth-port.md)）。
+- **连接方式**：
+  - **WebSocket（DG-LAB APP 扫码）**：支持局域网扫码与异地模式（强制公网 IPv4 多源探测，多出口自动展开下拉选择），支持一键主动断开并切换模式。
+  - **蓝牙直连（DG-LAB 3.0 主机）**：无需手机 App，PC 直接通过 BLE 连接郊狼 3.0 主机，支持电量显示、自动重连、启动自动连接、强度上限与频率/强度平衡调节（详见 [docs/bluetooth-port.md](docs/bluetooth-port.md)）。
+  - **蓝牙直连（DG-LAB 2.0 主机 · 实验性）**：支持 `D-LAB ESTIM01` 协议与 V3→V2 波形转换，软件层强制截断通道强度上限。
 
 - **安全机制**：
-  - **急停**：窗口右上角常驻急停按钮、全局快捷键（默认 `Ctrl+Alt+F12`，游戏中也有效）以及 VRChat 参数 `/avatar/parameters/DGLAB/Panic`（置 `true` 触发），触发后立即将 A/B 强度归零并锁定输出，直到在界面手动解除。
+  - **急停**：窗口右上角常驻急停按钮、全局快捷键（默认 `Ctrl+Alt+F12`，游戏中也有效）以及 VRChat 参数 `/avatar/parameters/DGLAB/Panic`（置 `true` 触发），触发后立即将 A/B 强度归零并锁定输出，同时中止游戏联动与录制回放，直到在界面手动解除。
   - **空闲自动归零**：可在「控制器设置」中配置无操作超时自动归零（分钟）。
   - **状态回写（OSC）**：实时向 VRChat 回写 `/avatar/parameters/DGLAB/Connected`、`Emergency`、`StrengthA`、`StrengthB`、`Battery` 参数，方便模型制作指示灯或 HUD。
 
-- **VRChat Avatar 联动功能** ( **OSC**)：
+- **波形编辑与录制回放**：
+  - **可视化波形编辑器（「波形编辑」页）**：支持浏览内置与自定义波形、按 100ms 步进编辑频率（`10–240`）与四段强度（`0–100`）、实时动画预览、导入导出 `.pulse` 文件与波形分享码，以及已连接时的 A/B 通道波形测试。
+  - **录制与回放管理（「录制回放」页）**：托管本地 `recordings/` `.dgr` 文件库，支持录制自动保存、导入/导出/重命名/删除，以及播放、暂停/继续、停止、循环播放与急停联动。
 
-  - **面板控制模式**：通过 VRSuya 的 [SoundPad](https://booth.pm/zh-cn/items/5950846) 进行控制，映射按键到设备功能。同时也支持**远程控制**，你可以通过自己 avatar 上的面板控制其他安装相同面板玩家的设备。
+- **VRChat Avatar 联动功能（OSC / SPS）**：
+  - **面板控制模式**：通过 VRSuya 的 [SoundPad](https://booth.pm/zh-cn/items/5950846) 进行控制，映射按键到设备功能，并支持**远程控制**。
+  - **交互控制模式**：通过 VRChat Contact / PhysBones 参数驱动输出，支持映射范围、死区与 4 种响应曲线；内置 **PCS 触碰**等预设模板一键导入、**实时 OSC 地址捕获**与 **OSC 调试浮层**。
+  - **SPS / OGB 联动**：自动探测当前 Avatar 的 SPS 区域并按部位来源配置强度映射。
+  - **ChatBox 显示**：可选通过 VRChat ChatBox 显示当前设备状态（支持精简模式）。
 
-  - **交互控制模式**：支持通过 VRChat 的 Contact 或 Physbones 参数进行控制，让 avatar 之间的交互可以控制设备输出（ 例如触碰或是拉伸动骨）。
-
-  - **ChatBox 显示**：可以通过 VRChat 的 ChatBox 显示当前设备信息。
-
-- [**Terrors of Nowhere**](https://terror.moe/) 游戏联动功能：
-
-  - 游戏内受到伤害会增加设备输出，游戏内死亡会触发死亡惩罚。
-  - 通过 [ToNSaveManager](https://github.com/ChrisFeline/ToNSaveManager) 的 WebSocket API 监控游戏事件，需要在游玩 ToN 时运行这个存档软件，并打开设置中的 WebSocket API 服务器。
+- **游戏联动（「游戏联动」统一标签页）**：
+  - [**Terrors of Nowhere (ToN)**](https://terror.moe/)：通过 [ToNSaveManager](https://github.com/ChrisFeline/ToNSaveManager) WebSocket API（`ws://localhost:11398`）实时联动受击、死亡惩罚、局内回合/地图/怪物/道具/8 Pages 状态显示、回合结束/退回大厅/Maxwell 复活自动安全归零、高危特殊回合倍率（`x1.25`）及队友阵亡/被附身/8 Pages 收集脉冲开关。
+  - **RUSHDOWN**：自动追踪最新 VRChat 日志中的 `[GiboKF]` 实时事件（不回放历史记录），支持受击累计与衰减、方向映射、治疗与格挡减伤、按伤害类型自动切波形、Boss 战/波次同步、抓取/破甲/手雷耳鸣/队友阵亡触发与可选 Avatar OSC 回写。
 
 **补充说明：**
 
@@ -37,8 +41,7 @@
 3. 在 VRChat 中开启 OSC。网络配置默认启用「自动发现 VRChat（OSCQuery）」：程序自动分配接收端口并发现本机 VRChat 的发送目标，无需填写 OSC 端口或设置 `--osc` 启动参数。程序和 VRChat 的启动顺序不限。
 4. 如果遇到问题，可以查看网络配置中的 OSC 状态和日志。网卡及 WebSocket 端口用于 DG-LAB APP 扫码连接，与 VRChat 的自动 OSC 端口独立。
 
-> 注意：你需要修改你使用的模型，才能让此程序与游戏中的 avatar 联动。
-> ToN 游戏支持不需要修改模型，只需按上面的说明启用 ToNSaveManager 的 WebSocket API 接口即可。
+> 注意：Avatar 交互/面板联动需要修改你使用的模型；ToN（需配合 ToNSaveManager）与 RUSHDOWN 游戏联动均不需要修改模型。
 
 ### 更新通道
 

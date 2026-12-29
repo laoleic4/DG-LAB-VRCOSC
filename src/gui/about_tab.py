@@ -73,6 +73,7 @@ class AboutTab(QWidget):
             "- mdogwoop\n\n"
             "特别感谢:\n"
             "- ChrisFeline (ToNSaveManager)\n"
+            "- MofuNadenade (DG-LAB-VRCOSC 蓝牙直连/波形/录制参考实现)\n"
             "- VRChat OSC 社区\n"
             "- VRSuya SoundPad\n"
             "- VRCFury\n"
@@ -96,7 +97,9 @@ class AboutTab(QWidget):
             "- aiohttp (Apache 2.0)\n"
             "- requests (Apache 2.0)\n"
             "- Google Fonts Noto Emoji (OFL 1.1)\n"
-            "- zeroconf (LGPL)"
+            "- zeroconf (LGPL)\n"
+            "- bleak (MIT)\n"
+            "- pydantic (MIT)"
         )
         
         layout.addLayout(self.version_layout)
