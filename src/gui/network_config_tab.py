@@ -482,7 +482,9 @@ class NetworkConfigTab(QWidget):
                 await self.run_bluetooth_mode(osc_port)
                 return
 
-            async with DGLabWSServer(ip, port, 60) as server:
+            async with DGLabWSServer(ip, port, 60, compression=None) as server:
+                if hasattr(server, "add_connection_callback"):
+                    server.add_connection_callback("new_connect", self._enable_ws_tcp_nodelay)
                 client = server.new_local_client()
                 logger.info("WebSocket 客户端已初始化")
 
@@ -918,8 +920,21 @@ class NetworkConfigTab(QWidget):
         # 延迟执行二维码缩放以保证尺寸计算准确
         QTimer.singleShot(0, self.scale_qrcode)
 
+    @staticmethod
+    def _enable_ws_tcp_nodelay(_client_id, websocket):
+        """对新接入的 WebSocket 连接开启 TCP_NODELAY，避免小包被 Nagle 算法延迟"""
+        import socket
+        transport = getattr(websocket, "transport", None)
+        sock = transport.get_extra_info("socket") if transport is not None else None
+        if sock is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
     def update_connection_status(self, is_online):
         """根据设备连接状态更新标签的文本和颜色"""
+        was_online = bool(getattr(self.main_window, 'app_status_online', False))
         self.main_window.app_status_online = is_online
         if is_online:
             self.connection_status_label.setText(str(_("network_tab.online")))
@@ -938,8 +953,9 @@ class NetworkConfigTab(QWidget):
             rushdown_tab = getattr(self.main_window, 'rushdown_tab', None)
             if rushdown_tab is not None:
                 rushdown_tab.damage_group.setEnabled(True)
-            # 确保UI状态与控制器状态同步
-            self.main_window.controller_settings_tab.sync_from_controller()
+            # 仅在离线->在线跃迁时同步整页 UI，避免每次收到强度回报都反复刷新
+            if not was_online:
+                self.main_window.controller_settings_tab.sync_from_controller()
         else:
             self.connection_status_label.setText(self._offline_status_text())
             self.connection_status_label.setStyleSheet("""

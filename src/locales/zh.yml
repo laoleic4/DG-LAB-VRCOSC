@@ -96,6 +96,11 @@ controller_tab:
   frequency: "频率"
   enable_chatbox: "启用ChatBox状态显示"
   chatbox_compact: "精简显示"
+  chatbox_only_on_change: "仅变化时发送"
+  chatbox_progress_bar: "进度条"
+  chatbox_show_battery: "常驻电量"
+  chatbox_template: "ChatBox模板"
+  chatbox_template_placeholder: "留空使用默认；可用 {a} {a_limit} {b} {b_limit} {wave_a} {wave_b} {bar_a} {bar_b} {battery}"
   idle_timeout: "空闲自动归零 (分钟, 0=关闭)"
   strength_step: "开火强度步进"
   adjust_step: "调节强度步进"
@@ -396,3 +401,9 @@ tray:
   status_online: "状态：已连接"
   status_offline: "状态：未连接"
   status_emergency: "状态：急停已锁定"
+
+chatbox:
+  emergency: "[EMERGENCY STOP] 急停中，已锁定输出"
+  disconnected: "未连接"
+  mode_interaction: "交互"
+  mode_panel: "面板"

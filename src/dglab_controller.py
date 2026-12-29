@@ -13,6 +13,7 @@ from pulse_file.importer import split_for_send
 import logging
 
 from command_types import CommandType, ChannelCommand
+from i18n import translate as _
 from sps_processor import SPSProcessor
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,22 @@ def apply_interaction_curve(value: float, deadzone: float = 0.0, curve: str = "l
     return normalized, False
 
 
+class _SafeFormatDict(dict):
+    """自定义 ChatBox 模板安全映射：遇到未知占位符时原样保留而不抛 KeyError。"""
+
+    def __missing__(self, key):
+        return "{" + str(key) + "}"
+
+
+def _render_strength_bar(value: int, limit: int, width: int = 5) -> str:
+    if limit <= 0:
+        filled = 0
+    else:
+        ratio = max(0.0, min(1.0, float(value) / float(limit)))
+        filled = round(ratio * width)
+    return "█" * filled + "░" * (width - filled)
+
+
 class ControllerSignals(QObject):
     """控制器状态变更信号，用于将后端状态安全投递到 UI 层（解耦 GUI 控件）"""
 
@@ -99,6 +116,11 @@ class DGLabController:
         self.fire_mode_origin_strength_b = 0
         self.enable_chatbox_status = 1  # ChatBox 发送状态 (双向，游戏内暂无直接开关变量)
         self.chatbox_compact_mode = False  # ChatBox 精简显示模式
+        self.chatbox_only_on_change = False  # ChatBox 仅状态变化时发送
+        self.chatbox_show_battery = False  # ChatBox 蓝牙电量常驻显示
+        self.chatbox_progress_bar = False  # ChatBox 精简模式进度条样式
+        self.chatbox_custom_template = ""  # ChatBox 自定义模板（留空使用内置格式）
+        self._last_chatbox_text = None
         self.idle_timeout_minutes = 0  # 空闲自动归零时间（分钟，0 表示关闭）
         self.last_activity_time = time.time()
         self.battery_level = None  # 蓝牙主机电量（0-100），WebSocket 模式为 None
@@ -185,6 +207,7 @@ class DGLabController:
                     self.previous_chatbox_status = True
                 elif self.previous_chatbox_status: # clear chatbox
                     self.send_message_to_vrchat_chatbox("")
+                    self._last_chatbox_text = None
                     self.previous_chatbox_status = False
                 await self.check_idle_timeout()
             except Exception as e:
@@ -645,38 +668,84 @@ class DGLabController:
         '''
         self.osc_client.send_message(path, value)
 
+    def format_chatbox_message(self) -> str:
+        """生成当前应发送到 VRChat ChatBox 的状态文本"""
+        if self.emergency_active:
+            return str(_("chatbox.emergency"))
+        if not self.last_strength:
+            return str(_("chatbox.disconnected"))
+
+        wave_a = PULSE_NAME[self.pulse_mode_a] if 0 <= self.pulse_mode_a < len(PULSE_NAME) else ""
+        wave_b = PULSE_NAME[self.pulse_mode_b] if 0 <= self.pulse_mode_b < len(PULSE_NAME) else ""
+        mode_name_a = str(_("chatbox.mode_interaction") if self.enable_interaction_mode_a else _("chatbox.mode_panel"))
+        mode_name_b = str(_("chatbox.mode_interaction") if self.enable_interaction_mode_b else _("chatbox.mode_panel"))
+        is_low_bat = self.battery_level is not None and 0 < self.battery_level <= LOW_BATTERY_THRESHOLD
+        show_bat = self.battery_level is not None and (self.chatbox_show_battery or is_low_bat)
+        bat_str = f"{self.battery_level}%" if self.battery_level is not None else "--"
+
+        template = (self.chatbox_custom_template or "").strip()
+        if template:
+            values = _SafeFormatDict(
+                a=self.last_strength.a,
+                a_limit=self.last_strength.a_limit,
+                b=self.last_strength.b,
+                b_limit=self.last_strength.b_limit,
+                wave_a=wave_a,
+                wave_b=wave_b,
+                mode_a=mode_name_a,
+                mode_b=mode_name_b,
+                battery=bat_str,
+                fire_step=self.fire_mode_strength_step,
+                adjust_step=self.adjust_strength_step,
+                bar_a=_render_strength_bar(self.last_strength.a, self.last_strength.a_limit),
+                bar_b=_render_strength_bar(self.last_strength.b, self.last_strength.b_limit),
+            )
+            try:
+                return template.format_map(values)
+            except Exception:
+                return template
+
+        if self.chatbox_compact_mode:
+            bat_suffix = f" [BAT {self.battery_level}%]" if show_bat else ""
+            if self.chatbox_progress_bar:
+                bar_a = _render_strength_bar(self.last_strength.a, self.last_strength.a_limit)
+                bar_b = _render_strength_bar(self.last_strength.b, self.last_strength.b_limit)
+                return (
+                    f"A: {bar_a} {self.last_strength.a}/{self.last_strength.a_limit} [{wave_a}] | "
+                    f"B: {bar_b} {self.last_strength.b}/{self.last_strength.b_limit} [{wave_b}]{bat_suffix}"
+                )
+            return (
+                f"A: {self.last_strength.a}/{self.last_strength.a_limit} [{wave_a}] | "
+                f"B: {self.last_strength.b}/{self.last_strength.b_limit} [{wave_b}]{bat_suffix}"
+            )
+
+        channel_strength = (
+            f"[A]: {self.last_strength.a} B: {self.last_strength.b}"
+            if self.current_select_channel == Channel.A
+            else f"A: {self.last_strength.a} [B]: {self.last_strength.b}"
+        )
+        if show_bat:
+            bat_line = f"Battery: {self.battery_level}% (LOW)\n" if is_low_bat else f"Battery: {self.battery_level}%\n"
+        else:
+            bat_line = ""
+        return (
+            f"Limit A: {self.last_strength.a_limit} B: {self.last_strength.b_limit}\n"
+            f"Mode A: {mode_name_a} B: {mode_name_b} \n"
+            f"Pattern A: {wave_a} B: {wave_b} \n"
+            f"Fire: +{self.fire_mode_strength_step} Adjust Step: {self.adjust_strength_step}\n"
+            f"Intensity: {channel_strength} \n"
+            f"{bat_line}"
+        )
+
     async def send_strength_status(self):
         """
         通过 ChatBox 发送当前强度数值
         """
-        if self.emergency_active:
-            self.send_message_to_vrchat_chatbox("[EMERGENCY STOP] 急停中，已锁定输出")
-        elif self.last_strength:
-            low_bat = (
-                f" [BAT {self.battery_level}%]"
-                if self.battery_level is not None and 0 < self.battery_level <= LOW_BATTERY_THRESHOLD
-                else ""
-            )
-            if self.chatbox_compact_mode:
-                self.send_message_to_vrchat_chatbox(
-                    f"A: {self.last_strength.a}/{self.last_strength.a_limit} [{PULSE_NAME[self.pulse_mode_a]}] | "
-                    f"B: {self.last_strength.b}/{self.last_strength.b_limit} [{PULSE_NAME[self.pulse_mode_b]}]{low_bat}"
-                )
-            else:
-                mode_name_a = "交互" if self.enable_interaction_mode_a else "面板"
-                mode_name_b = "交互" if self.enable_interaction_mode_b else "面板"
-                channel_strength = f"[A]: {self.last_strength.a} B: {self.last_strength.b}" if self.current_select_channel == Channel.A else f"A: {self.last_strength.a} [B]: {self.last_strength.b}"
-                bat_line = f"Battery: {self.battery_level}% (LOW)\n" if low_bat else ""
-                self.send_message_to_vrchat_chatbox(
-                    f"Limit A: {self.last_strength.a_limit} B: {self.last_strength.b_limit}\n"
-                    f"Mode A: {mode_name_a} B: {mode_name_b} \n"
-                    f"Pattern A: {PULSE_NAME[self.pulse_mode_a]} B: {PULSE_NAME[self.pulse_mode_b]} \n"
-                    f"Fire: +{self.fire_mode_strength_step} Adjust Step: {self.adjust_strength_step}\n"
-                    f"Intensity: {channel_strength} \n"
-                    f"{bat_line}"
-                )
-        else:
-            self.send_message_to_vrchat_chatbox("未连接")
+        message = self.format_chatbox_message()
+        if self.chatbox_only_on_change and message == self._last_chatbox_text:
+            return
+        self._last_chatbox_text = message
+        self.send_message_to_vrchat_chatbox(message)
 
     def sync_osc_feedback(self, battery_level=None):
         """将当前设备状态回写为 VRChat Avatar OSC 参数（仅在值变化时发送）"""
@@ -743,8 +812,9 @@ class DGLabController:
         now = time.time()
         source_key = f"{command_type.name}_{source_id or 'default'}"
         
-        # 检查冷却时间
-        if source_key in self.command_sources:
+        # 检查冷却时间（归零 SET_TO 0 豁免冷却，确保松手/归零立即生效不被吞掉）
+        is_zero_set = operation == StrengthOperationType.SET_TO and value == 0
+        if not is_zero_set and source_key in self.command_sources:
             last_time = self.command_sources[source_key]
             cooldown = self.source_cooldowns[command_type]
             if now - last_time < cooldown:
@@ -815,32 +885,59 @@ class DGLabController:
         self.signals.emergency_changed.emit(False, "release")
         logger.warning("已解除急停，强度保持为 0")
 
+    def _is_command_enabled(self, command) -> bool:
+        if self.emergency_active:
+            return False
+        if command.command_type == CommandType.GUI_COMMAND:
+            return bool(self.enable_gui_commands)
+        if command.command_type == CommandType.PANEL_COMMAND:
+            return bool(self.enable_panel_commands)
+        if command.command_type == CommandType.INTERACTION_COMMAND:
+            return bool(self.enable_interaction_commands)
+        if command.command_type == CommandType.TON_COMMAND:
+            return bool(self.enable_ton_commands)
+        return False
+
+    def _coalesce_set_to_command(self, command):
+        """合并队列中同一通道积压的 SET_TO 命令，仅保留最新一条，避免高频更新拖慢响应"""
+        if command.operation != StrengthOperationType.SET_TO:
+            return command
+        requeue = []
+        latest = command
+        while True:
+            try:
+                nxt = self.command_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if (
+                nxt.channel == latest.channel
+                and nxt.operation == StrengthOperationType.SET_TO
+                and self._is_command_enabled(nxt)
+                and nxt.timestamp >= latest.timestamp
+            ):
+                # 丢弃旧的中间值并标记其 task_done
+                self.command_queue.task_done()
+                latest = nxt
+            else:
+                requeue.append(nxt)
+        for item in requeue:
+            self.command_queue.put_nowait(item)
+            self.command_queue.task_done()
+        return latest
+
     async def process_commands(self):
         """处理命令队列的主循环"""
         while True:
             try:
                 command = await self.command_queue.get()
-                
-                # 检查命令类型是否被启用
-                command_enabled = False
-                if command.command_type == CommandType.GUI_COMMAND and self.enable_gui_commands:
-                    command_enabled = True
-                elif command.command_type == CommandType.PANEL_COMMAND and self.enable_panel_commands:
-                    command_enabled = True
-                elif command.command_type == CommandType.INTERACTION_COMMAND and self.enable_interaction_commands:
-                    command_enabled = True
-                elif command.command_type == CommandType.TON_COMMAND and self.enable_ton_commands:
-                    command_enabled = True
-                
-                # 急停中丢弃所有命令
-                if self.emergency_active:
-                    command_enabled = False
 
-                # 如果命令类型被禁用，则跳过处理
-                if not command_enabled:
+                # 如果命令类型被禁用或急停中，则跳过处理
+                if not self._is_command_enabled(command):
                     logger.debug(f"命令类型 {command.command_type.name} 已禁用，跳过处理")
                     self.command_queue.task_done()
                     continue
+
+                command = self._coalesce_set_to_command(command)
                 
                 # 更新通道状态模型
                 channel_state = self.channel_states[command.channel]

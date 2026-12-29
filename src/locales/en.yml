@@ -96,6 +96,11 @@ controller_tab:
   frequency: "Frequency"
   enable_chatbox: "Enable ChatBox Status Display"
   chatbox_compact: "Compact Display"
+  chatbox_only_on_change: "Only on Change"
+  chatbox_progress_bar: "Progress Bar"
+  chatbox_show_battery: "Always Show Battery"
+  chatbox_template: "ChatBox Template"
+  chatbox_template_placeholder: "Leave blank for default; vars: {a} {a_limit} {b} {b_limit} {wave_a} {wave_b} {bar_a} {bar_b} {battery}"
   idle_timeout: "Idle Auto-Zero (min, 0=Off)"
   strength_step: "Fire Intensity Step"
   adjust_step: "Adjust Intensity Step"
@@ -396,3 +401,9 @@ tray:
   status_online: "Status: Connected"
   status_offline: "Status: Disconnected"
   status_emergency: "Status: E-STOP Locked"
+
+chatbox:
+  emergency: "[EMERGENCY STOP] Output locked"
+  disconnected: "Disconnected"
+  mode_interaction: "Interaction"
+  mode_panel: "Panel"

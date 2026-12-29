@@ -96,6 +96,11 @@ controller_tab:
   frequency: "周波数"
   enable_chatbox: "ChatBoxステータス表示を有効化"
   chatbox_compact: "コンパクト表示"
+  chatbox_only_on_change: "変化時のみ送信"
+  chatbox_progress_bar: "進捗バー"
+  chatbox_show_battery: "バッテリー常時表示"
+  chatbox_template: "ChatBoxテンプレート"
+  chatbox_template_placeholder: "空欄でデフォルト；変数: {a} {a_limit} {b} {b_limit} {wave_a} {wave_b} {bar_a} {bar_b} {battery}"
   idle_timeout: "アイドル自動ゼロ (分, 0=無効)"
   strength_step: "発火強度ステップ"
   adjust_step: "調整強度ステップ"
@@ -396,3 +401,9 @@ tray:
   status_online: "状態：接続済み"
   status_offline: "状態：未接続"
   status_emergency: "状態：緊急停止ロック中"
+
+chatbox:
+  emergency: "[EMERGENCY STOP] 緊急停止中・出力ロック"
+  disconnected: "未接続"
+  mode_interaction: "インタラクション"
+  mode_panel: "パネル"

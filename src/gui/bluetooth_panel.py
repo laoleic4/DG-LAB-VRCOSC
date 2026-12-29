@@ -336,12 +336,18 @@ class BluetoothPanel(QGroupBox):
             return
 
         self._set_status(str(_("bluetooth.connected")), ok=True)
-        if isinstance(device, dict):
+        connected_device = device if isinstance(device, dict) else getattr(client, 'device', None)
+        if isinstance(connected_device, dict) and connected_device.get('address'):
+            # 未先扫描直接点连接时，把自动发现并连上的设备同步回下拉框，避免界面空白
+            if not any(d.get('address') == connected_device['address'] for d in self._devices):
+                self._devices.append(connected_device)
+                self.device_combo.addItem(_device_label(connected_device))
+                self.device_combo.setCurrentIndex(len(self._devices) - 1)
             settings = getattr(self.main_window, 'settings', None)
             if settings is not None:
-                addr_key, name_key, _default_name = self._device_setting_keys()
-                settings[addr_key] = device['address']
-                settings[name_key] = device['name']
+                addr_key, name_key, default_name = self._device_setting_keys()
+                settings[addr_key] = connected_device['address']
+                settings[name_key] = connected_device.get('name') or default_name
                 from config import save_settings
                 save_settings(settings)
         if self.on_client_ready:

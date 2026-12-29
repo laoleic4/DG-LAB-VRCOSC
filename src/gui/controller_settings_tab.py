@@ -1,5 +1,5 @@
 from PySide6.QtWidgets import (QWidget, QGroupBox, QFormLayout, QLabel, QSlider,
-                               QCheckBox, QComboBox, QSpinBox, QHBoxLayout, QToolTip)
+                               QCheckBox, QComboBox, QSpinBox, QHBoxLayout, QToolTip, QLineEdit)
 from PySide6.QtCore import Qt, QTimer, QPoint, QLocale
 import asyncio
 import logging
@@ -58,7 +58,7 @@ class ControllerSettingsTab(QWidget):
         self.allow_a_channel_update = True
         self.allow_b_channel_update = True
 
-        # ChatBox状态开关 + 精简模式
+        # ChatBox状态开关 + 精简/变化发送/进度条/电量选项
         chatbox_layout = QHBoxLayout()
         self.enable_chatbox_status_checkbox = QCheckBox(_("controller_tab.enable_chatbox"))
         self.enable_chatbox_status_checkbox.setChecked(False)
@@ -66,8 +66,22 @@ class ControllerSettingsTab(QWidget):
         self.chatbox_compact_checkbox = QCheckBox(_("controller_tab.chatbox_compact"))
         self.chatbox_compact_checkbox.setChecked(False)
         chatbox_layout.addWidget(self.chatbox_compact_checkbox)
+        self.chatbox_only_on_change_checkbox = QCheckBox(_("controller_tab.chatbox_only_on_change"))
+        self.chatbox_only_on_change_checkbox.setChecked(False)
+        chatbox_layout.addWidget(self.chatbox_only_on_change_checkbox)
+        self.chatbox_progress_bar_checkbox = QCheckBox(_("controller_tab.chatbox_progress_bar"))
+        self.chatbox_progress_bar_checkbox.setChecked(False)
+        chatbox_layout.addWidget(self.chatbox_progress_bar_checkbox)
+        self.chatbox_show_battery_checkbox = QCheckBox(_("controller_tab.chatbox_show_battery"))
+        self.chatbox_show_battery_checkbox.setChecked(False)
+        chatbox_layout.addWidget(self.chatbox_show_battery_checkbox)
         chatbox_layout.addStretch()
         self.controller_form.addRow(chatbox_layout)
+
+        self.chatbox_template_label = QLabel(_("controller_tab.chatbox_template") + ":")
+        self.chatbox_template_edit = QLineEdit()
+        self.chatbox_template_edit.setPlaceholderText(_("controller_tab.chatbox_template_placeholder"))
+        self.controller_form.addRow(self.chatbox_template_label, self.chatbox_template_edit)
 
         # 波形模式选择
         self.pulse_mode_a_combobox = QComboBox()
@@ -172,6 +186,10 @@ class ControllerSettingsTab(QWidget):
         self.pulse_mode_b_combobox.currentIndexChanged.connect(self.update_pulse_mode_b)
         self.enable_chatbox_status_checkbox.stateChanged.connect(self.update_chatbox_status)
         self.chatbox_compact_checkbox.stateChanged.connect(self.update_chatbox_compact)
+        self.chatbox_only_on_change_checkbox.stateChanged.connect(self.update_chatbox_only_on_change)
+        self.chatbox_progress_bar_checkbox.stateChanged.connect(self.update_chatbox_progress_bar)
+        self.chatbox_show_battery_checkbox.stateChanged.connect(self.update_chatbox_show_battery)
+        self.chatbox_template_edit.textChanged.connect(self.update_chatbox_template)
         self.idle_timeout_spinbox.valueChanged.connect(self.update_idle_timeout)
         
         # 连接命令类型控制复选框
@@ -192,6 +210,7 @@ class ControllerSettingsTab(QWidget):
             combobox.currentIndexChanged.connect(self._schedule_persist)
         for checkbox in self._persisted_checkboxes().values():
             checkbox.stateChanged.connect(self._schedule_persist)
+        self.chatbox_template_edit.textChanged.connect(self._schedule_persist)
 
     # ==================== 设置持久化 ====================
 
@@ -201,6 +220,9 @@ class ControllerSettingsTab(QWidget):
         return {
             'enable_chatbox': self.enable_chatbox_status_checkbox,
             'chatbox_compact': self.chatbox_compact_checkbox,
+            'chatbox_only_on_change': self.chatbox_only_on_change_checkbox,
+            'chatbox_progress_bar': self.chatbox_progress_bar_checkbox,
+            'chatbox_show_battery': self.chatbox_show_battery_checkbox,
             'enable_gui_commands': self.enable_gui_commands_checkbox,
             'enable_panel_commands': self.enable_panel_commands_checkbox,
             'enable_interaction_a': self.enable_interaction_commands_a_checkbox,
@@ -236,6 +258,9 @@ class ControllerSettingsTab(QWidget):
             value = saved.get(key)
             if isinstance(value, bool):
                 checkbox.setChecked(value)
+        template_val = saved.get('chatbox_template')
+        if isinstance(template_val, str):
+            self.chatbox_template_edit.setText(template_val)
         logger.info("已恢复上次保存的控制器设置")
 
     def _schedule_persist(self, *_args):
@@ -253,6 +278,7 @@ class ControllerSettingsTab(QWidget):
             }
             for key, checkbox in self._persisted_checkboxes().items():
                 data[key] = checkbox.isChecked()
+            data['chatbox_template'] = self.chatbox_template_edit.text()
             self.main_window.settings[self.SETTINGS_KEY] = data
             if hasattr(self.main_window, 'save_settings'):
                 self.main_window.save_settings()
@@ -364,6 +390,10 @@ class ControllerSettingsTab(QWidget):
             self.dg_controller.pulse_mode_b = self.pulse_mode_b_combobox.currentIndex()
             self.dg_controller.enable_chatbox_status = self.enable_chatbox_status_checkbox.isChecked()
             self.dg_controller.chatbox_compact_mode = self.chatbox_compact_checkbox.isChecked()
+            self.dg_controller.chatbox_only_on_change = self.chatbox_only_on_change_checkbox.isChecked()
+            self.dg_controller.chatbox_progress_bar = self.chatbox_progress_bar_checkbox.isChecked()
+            self.dg_controller.chatbox_show_battery = self.chatbox_show_battery_checkbox.isChecked()
+            self.dg_controller.chatbox_custom_template = self.chatbox_template_edit.text()
             self.dg_controller.idle_timeout_minutes = self.idle_timeout_spinbox.value()
             # 急停锁定状态在控制器重建（如设备重连）后保持
             self.dg_controller.emergency_active = bool(getattr(self.main_window, 'emergency_latched', False))
@@ -472,7 +502,28 @@ class ControllerSettingsTab(QWidget):
     def update_chatbox_compact(self, state):
         if self.main_window.controller:
             self.main_window.controller.chatbox_compact_mode = bool(state)
+            self.main_window.controller._last_chatbox_text = None
             logger.info(f"ChatBox compact mode: {self.main_window.controller.chatbox_compact_mode}")
+
+    def update_chatbox_only_on_change(self, state):
+        if self.main_window.controller:
+            self.main_window.controller.chatbox_only_on_change = bool(state)
+            self.main_window.controller._last_chatbox_text = None
+
+    def update_chatbox_progress_bar(self, state):
+        if self.main_window.controller:
+            self.main_window.controller.chatbox_progress_bar = bool(state)
+            self.main_window.controller._last_chatbox_text = None
+
+    def update_chatbox_show_battery(self, state):
+        if self.main_window.controller:
+            self.main_window.controller.chatbox_show_battery = bool(state)
+            self.main_window.controller._last_chatbox_text = None
+
+    def update_chatbox_template(self, text):
+        if self.main_window.controller:
+            self.main_window.controller.chatbox_custom_template = text
+            self.main_window.controller._last_chatbox_text = None
 
     def update_idle_timeout(self, minutes):
         if self.main_window.controller:
@@ -643,6 +694,11 @@ class ControllerSettingsTab(QWidget):
         
         self.enable_chatbox_status_checkbox.setText(_("controller_tab.enable_chatbox"))
         self.chatbox_compact_checkbox.setText(_("controller_tab.chatbox_compact"))
+        self.chatbox_only_on_change_checkbox.setText(_("controller_tab.chatbox_only_on_change"))
+        self.chatbox_progress_bar_checkbox.setText(_("controller_tab.chatbox_progress_bar"))
+        self.chatbox_show_battery_checkbox.setText(_("controller_tab.chatbox_show_battery"))
+        self.chatbox_template_label.setText(_("controller_tab.chatbox_template") + ":")
+        self.chatbox_template_edit.setPlaceholderText(_("controller_tab.chatbox_template_placeholder"))
         self.pulse_mode_a_label.setText(f"A {_('controller_tab.waveform')}:")
         self.pulse_mode_b_label.setText(f"B {_('controller_tab.waveform')}:")
         self.strength_step_label.setText(_("controller_tab.strength_step") + ":")

@@ -259,3 +259,47 @@ def test_network_tab_bluetooth_v2_mode_hides_balance_and_creates_v2_client(qapp)
     tab.connection_mode_combo.setCurrentIndex(idx_v3)
     assert tab.bluetooth_panel.freq_balance_spinbox.isHidden() is False
     assert "47L121000" in tab.bluetooth_panel.device_combo.currentText()
+
+
+def test_v2_direct_connect_without_scan_persists_device_and_fills_combo(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from gui.bluetooth_panel import BluetoothPanel
+
+    app = QApplication.instance() or QApplication([])
+    saved_snapshots = []
+    monkeypatch.setattr("config.save_settings", lambda s: saved_snapshots.append(dict(s)))
+
+    class _AutoScanV2Client:
+        PROTOCOL_VERSION = "v2"
+
+        def __init__(self):
+            self.is_connected = False
+            self.device = None
+
+        def set_connected_callback(self, _cb):
+            pass
+
+        def set_battery_callback(self, _cb):
+            pass
+
+        def set_disconnected_callback(self, _cb):
+            pass
+
+        async def connect(self, device=None):
+            assert device is None
+            self.device = {"name": "D-LAB ESTIM01", "address": "DE:C8:23:EC:82:8D"}
+            self.is_connected = True
+            return True
+
+    mw = SimpleNamespace(settings={"connection_mode": "bluetooth_v2"})
+    panel = BluetoothPanel(mw, client_factory=_AutoScanV2Client)
+    panel.set_protocol_version("v2")
+    assert panel.device_combo.count() == 0
+
+    asyncio.run(panel._connect_task())
+
+    assert mw.settings["bluetooth_v2_address"] == "DE:C8:23:EC:82:8D"
+    assert mw.settings["bluetooth_v2_name"] == "D-LAB ESTIM01"
+    assert len(saved_snapshots) == 1
+    assert panel.device_combo.count() == 1
+    assert "DE:C8:23:EC:82:8D" in panel.device_combo.currentText()
