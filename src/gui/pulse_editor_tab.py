@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from pydglab_ws import Channel
+from services.device_types import Channel
 
 from gui.pulse_preview import PulsePreviewWidget
 from i18n import translate as _

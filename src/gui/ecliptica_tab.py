@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from command_types import CommandType
 from ecliptica_log_watcher import EclipticaEvent, EclipticaLogWatcher
 from i18n import translate as _
-from pydglab_ws import Channel, StrengthOperationType
+from services.device_types import Channel, StrengthOperationType
 
 logger = logging.getLogger(__name__)
 

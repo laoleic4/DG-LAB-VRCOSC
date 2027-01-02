@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
-from pydglab_ws import Channel, StrengthData, StrengthOperationType
+from services.device_types import Channel, StrengthData, StrengthOperationType
 
 import command_types
 import dglab_controller
@@ -408,7 +408,7 @@ class TonDamageLogicTests(unittest.IsolatedAsyncioTestCase):
         errors = []
         client.error_signal.connect(errors.append)
 
-        def fake_connect(_url):
+        def fake_connect(_url, *, proxy=None):
             nonlocal attempts
             attempts += 1
             if attempts >= 2:

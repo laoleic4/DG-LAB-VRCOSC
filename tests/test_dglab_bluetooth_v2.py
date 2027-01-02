@@ -25,7 +25,7 @@ from dglab_bluetooth.protocol_v2 import (
     v3_pulse_to_v2_xyz,
 )
 from pulse_data import PULSE_DATA, PULSE_NAME
-from pydglab_ws import Channel, StrengthOperationType
+from services.device_types import Channel, StrengthOperationType
 
 
 @pytest.fixture(scope="module")

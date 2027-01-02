@@ -2,6 +2,10 @@
 
 This project includes code or adapted implementations from the following third-party projects:
 
+## dglab-kit-python 0.1.2
+
+The local WS C build includes the [official Python SDK](https://github.com/dungeonlab-open/dglab-kit-python) by LF112. The SDK's GPL v3 license is included in `LICENSE-dglab-kit-python.txt`. Its source is included in the local source archive under `third_party/dglab-kit-python`.
+
 ## PyDGLab-WS
 
 Repository: https://github.com/Ljzd-PRO/PyDGLab-WS

@@ -9,7 +9,8 @@ import asyncio
 import requests
 
 from config import get_active_ip_addresses, save_settings
-from pydglab_ws import DGLabWSServer, RetCode, StrengthData, FeedbackButton
+from services.ws_backend import open_backend
+from services.ws_session import WebSocketSession
 from dglab_controller import DGLabController, PANIC_OSC_ADDRESS
 from qasync import asyncio
 from pythonosc import osc_server, dispatcher, udp_client
@@ -78,6 +79,7 @@ class NetworkConfigTab(QWidget):
         self.connection_mode_combo.addItem(str(_("network_tab.mode_websocket")), 'websocket')
         self.connection_mode_combo.addItem(str(_("network_tab.mode_bluetooth")), 'bluetooth')
         self.connection_mode_combo.addItem(str(_("network_tab.mode_bluetooth_v2")), 'bluetooth_v2')
+        self.connection_mode_combo.addItem(str(_("network_tab.mode_websocket_v4")), 'websocket_v4')
         saved_mode = self.main_window.settings.get('connection_mode', 'websocket')
         for i in range(self.connection_mode_combo.count()):
             if self.connection_mode_combo.itemData(i) == saved_mode:
@@ -482,63 +484,45 @@ class NetworkConfigTab(QWidget):
                 await self.run_bluetooth_mode(osc_port)
                 return
 
-            async with DGLabWSServer(ip, port, 60, compression=None) as server:
-                if hasattr(server, "add_connection_callback"):
-                    server.add_connection_callback("new_connect", self._enable_ws_tcp_nodelay)
-                client = server.new_local_client()
-                logger.info("WebSocket 客户端已初始化")
-
-                # Generate QR code
-                remote_address = self.remote_address_edit.text()
-                if self.enable_remote_checkbox.isChecked():
-                    url = client.get_qrcode(f"ws://{remote_address}:{port}")
-                    logger.info(f"使用远程地址生成二维码: ws://{remote_address}:{port}")
-                else:
-                    url = client.get_qrcode(f"ws://{ip}:{port}")
-                    logger.info(f"使用本地地址生成二维码: ws://{ip}:{port}")
-                
-                qrcode_image = self.generate_qrcode(url)
-                self.update_qrcode(qrcode_image)
-
-                # OSC 服务 + 控制器初始化（蓝牙模式复用同一套逻辑）
-                controller, osc_client = await self._attach_controller(client, osc_port)
+            version = 4 if self._current_mode() == "websocket_v4" else 3
+            logger.info("WS C / DG-LAB SDK V%s", version)
+            async with open_backend(ip, port, self._enable_ws_tcp_nodelay, version=version) as backend:
+                host = self.remote_address_edit.text() if self.enable_remote_checkbox.isChecked() else ip
+                self.update_qrcode(self.generate_qrcode(backend.get_qrcode(f"ws://{host}:{port}")))
+                session = WebSocketSession(backend)
+                controller, osc_client = await self._attach_controller(session, osc_port)
                 self._server_started = True
                 self._update_start_button()
                 self.refresh_osc_status()
 
-                # Start the data processing loop
-                async for data in client.data_generator():
-                    if isinstance(data, StrengthData):
-                        logger.info(f"接收到数据包 - A通道: {data.a}, B通道: {data.b}")
-                        controller.last_strength = data
-                        controller.data_updated_event.set()  # 数据更新，触发开火操作的后续事件
+                async def report(data, first):
+                    changed = first or data != controller.last_strength
+                    controller.last_strength = data
+                    controller.data_updated_event.set()
+                    if first:
                         controller.app_status_online = True
-                        self.main_window.app_status_online = True
-                        self.update_connection_status(controller.app_status_online)
+                        controller.pulse_last_update_time.clear()
+                        if controller.emergency_active:
+                            await controller.emergency_stop("reconnect")
+                        self.update_connection_status(True)
+                    if changed:
                         controller.sync_osc_feedback()
-                        # Update UI components related to strength data
                         self.main_window.controller_settings_tab.update_channel_strength_labels(data)
-                    elif isinstance(data, FeedbackButton):
-                        logger.info(f"App 触发了反馈按钮：{data.name}")
-                    elif data == RetCode.CLIENT_DISCONNECTED:
-                        logger.info("App 已断开连接，你可以尝试重新扫码进行连接绑定")
-                        controller.app_status_online = False
-                        self.main_window.app_status_online = False
-                        self.update_connection_status(controller.app_status_online)
-                        controller.sync_osc_feedback()
-                        await client.rebind()
-                        logger.info("重新绑定成功")
-                        controller.app_status_online = True
-                        self.update_connection_status(controller.app_status_online)
-                        controller.sync_osc_feedback()
-                        # 重连成功后重置波形更新时间，强制下一次循环重新发送波形
-                        controller.pulse_last_update_time = {} 
-                        # 同步UI状态到控制器
-                        self.main_window.controller_settings_tab.sync_from_controller()
-                    else:
-                        logger.info(f"获取到状态码：{RetCode}")
 
-                # OSCQuery/UDP 资源在 finally 中清理
+                def offline():
+                    controller.disconnect_app()
+                    self.update_connection_status(False)
+                    for name in ("ton_damage_system_tab", "rushdown_tab", "ecliptica_tab",
+                                 "cheese_shocking_tab", "recording_tab"):
+                        tab = getattr(self.main_window, name, None)
+                        if tab is not None:
+                            tab.on_emergency_stop()
+
+                try:
+                    await session.listen(report, offline)
+                finally:
+                    if controller.app_status_online:
+                        offline()
         except Exception as exc:
             self._report_server_error(exc)
         finally:
@@ -567,6 +551,7 @@ class NetworkConfigTab(QWidget):
                                 self.main_window.controller = None
                             self._clear_osc_mappings()
                             self.update_connection_status(False)
+                        self._attached_client = None
                         self._server_started = False
                         self._server_stopping = False
                         self._osc_status_timer.stop()
@@ -580,7 +565,7 @@ class NetworkConfigTab(QWidget):
     # ============ 连接模式：WebSocket / 蓝牙直连 ============
 
     def _current_mode(self) -> str:
-        """当前连接方式：'websocket'、'bluetooth'（V3）或 'bluetooth_v2'（V2）"""
+        """当前连接方式：'websocket'（V3）、'websocket_v4'、'bluetooth'（V3）或 'bluetooth_v2'（V2）"""
         return self.connection_mode_combo.currentData() or 'websocket'
 
     def _is_bluetooth_mode(self) -> bool:
@@ -673,7 +658,24 @@ class NetworkConfigTab(QWidget):
             self._osc_protocol = osc_protocol
             osc_client = udp_client.SimpleUDPClient("127.0.0.1", 9000)
 
-        controller = DGLabController(client, osc_client, self.main_window)
+        controller = None
+        try:
+            controller = DGLabController(client, osc_client, self.main_window)
+            self._bind_controller(client, osc_client, controller)
+        except BaseException:
+            # The caller has not received these resources yet.
+            if self.main_window.controller is controller:
+                self.main_window.controller = None
+            self._attached_client = None
+            if controller is not None:
+                await controller.close()
+            if osc_port is not None:
+                osc_client.close()
+            self._clear_osc_mappings()
+            raise
+        return controller, osc_client
+
+    def _bind_controller(self, client, osc_client, controller):
         self._attached_client = client
         self.main_window.controller = controller
         logger.info("DGLabController 已初始化")
@@ -698,8 +700,6 @@ class NetworkConfigTab(QWidget):
         self._clear_osc_mappings()
         self.update_osc_mappings(controller)
         self.main_window.sps_config_tab.schedule_auto_refresh("osc_started", delay_ms=1000)
-
-        return controller, osc_client
 
     async def run_bluetooth_mode(self, osc_port: int | None):
         """蓝牙直连模式：等待设备连接，连接后挂上控制器并保持运行
@@ -1200,6 +1200,7 @@ class NetworkConfigTab(QWidget):
         self.connection_mode_combo.setItemText(0, str(_("network_tab.mode_websocket")))
         self.connection_mode_combo.setItemText(1, str(_("network_tab.mode_bluetooth")))
         self.connection_mode_combo.setItemText(2, str(_("network_tab.mode_bluetooth_v2")))
+        self.connection_mode_combo.setItemText(3, str(_("network_tab.mode_websocket_v4")))
         self.bluetooth_panel.update_ui_texts()
         self._update_mode_visibility()
 

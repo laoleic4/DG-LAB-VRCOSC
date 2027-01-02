@@ -47,7 +47,8 @@ network_tab:
   get_public_ip: "Get Public IP"
   please_enter_valid_ip: "Please enter a valid IP address"
   connection_mode: "Connection Mode"
-  mode_websocket: "WebSocket (App QR code)"
+  mode_websocket: "WebSocket V3 (App QR code)"
+  mode_websocket_v4: "WebSocket V4 (App QR code)"
   mode_bluetooth: "Bluetooth Direct (V3 device)"
   mode_bluetooth_v2: "Bluetooth Direct (V2 device · Experimental)"
 

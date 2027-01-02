@@ -2,7 +2,7 @@
 录制数据模型
 
 从上游 MofuNadenade 版移植。定义录制原始波形功能所需的所有数据结构。
-Channel 使用 pydglab_ws.Channel（与上游 models.Channel 同为 IntEnum A=1/B=2）；
+Channel 使用 DG-LAB.Channel（与上游 models.Channel 同为 IntEnum A=1/B=2）；
 PlaybackMode / FramesEventType 上游定义在 models.py，目标项目没有，随本模块携带。
 """
 
@@ -11,7 +11,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Dict, List, Optional, Protocol
 
-from pydglab_ws import Channel
+from services.device_types import Channel
 
 # 与 PULSE_DATA 值同构：((频率x4), (强度x4))
 PulseOperation = tuple  # ((int,int,int,int), (int,int,int,int))

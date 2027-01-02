@@ -1,5 +1,7 @@
 # **DG-LAB-VRCOSC**
 
+此份为本地 C 版，使用官方 Python SDK 和内置中继。WebSocket V3 和 V4 可在网络配置页切换。详见 [C 版使用说明](WS-C.md)。
+
 这是与 **VRChat** 游戏联动的郊狼 (DG-LAB) 设备控制程序，通过 VRChat 游戏内的 Avatar 互动、OSC 参数与游戏事件来控制设备输出，支持 **中文 / English / 日本語** 三语界面。
 
 - **连接方式**：
@@ -98,8 +100,8 @@ Artworks by Wanlin
 
 ### 环境准备
 ```bash
-# 1. 安装 Python 3.12
-# 下载并安装 Python 3.12: https://www.python.org/downloads/
+# 1. 安装 Python 3.14 x64
+# https://www.python.org/downloads/
 
 # 2. 安装项目依赖
 pip install -r requirements.txt pytest "pyinstaller>=6,<7"

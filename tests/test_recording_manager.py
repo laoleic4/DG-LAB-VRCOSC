@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtWidgets import QApplication
-from pydglab_ws import Channel
+from services.device_types import Channel
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 

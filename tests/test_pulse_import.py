@@ -162,7 +162,7 @@ class _FakeClient:
 
 
 def test_controller_sends_imported_pulse_in_chunks(cleanup_registered):
-    from pydglab_ws import Channel
+    from services.device_types import Channel
     from dglab_controller import DGLabController
 
     ops = [((10, 10, 10, 10), (50, 50, 50, 50))] * 250

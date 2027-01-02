@@ -142,17 +142,136 @@ class NetworkConfigTests(unittest.TestCase):
         self.assertIn(translate('network_tab.osc_waiting'), tab.osc_status_label.text())
         self.assertNotIn('16001', tab.osc_status_label.text())
 
-    def fake_server(self, blocker):
-        client = Mock()
 
-        async def data_generator():
+    def test_ws_protocol_selection_persists_across_language_refresh(self):
+        tab = self.create_tab()
+        combo = tab.connection_mode_combo
+        self.assertEqual(tab._current_mode(), "websocket")
+        self.assertIn("V3", combo.currentText())
+        combo.setCurrentIndex(combo.findData("websocket_v4"))
+        tab.update_ui_texts()
+        self.assertIn("V4", combo.currentText())
+        self.assertFalse(tab._is_bluetooth_mode())
+        self.assertEqual(self.create_tab(tab.main_window.settings)._current_mode(), "websocket_v4")
+        for mode in ("bluetooth", "bluetooth_v2"):
+            self.assertGreaterEqual(combo.findData(mode), 0)
+
+    def test_v4_gui_loopback_and_latched_reconnect(self):
+        import json
+        import socket
+        from urllib.parse import parse_qs, urlsplit
+        from websockets.asyncio.client import connect
+
+        tab = self.create_tab()
+        tab.connection_mode_combo.setCurrentIndex(tab.connection_mode_combo.findData("websocket_v4"))
+
+        async def wait_for(condition):
+            async with asyncio.timeout(4):
+                while not condition():
+                    await asyncio.sleep(0.01)
+
+        async def run():
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            service = Mock(start=AsyncMock(return_value=17001), stop=AsyncMock(), is_running=False)
+            with patch("services.oscquery_service.OSCQueryService", return_value=service), \
+                    patch.object(tab, "generate_qrcode", wraps=tab.generate_qrcode) as generate:
+                task = asyncio.create_task(tab.run_server("127.0.0.1", port, None))
+                try:
+                    await wait_for(lambda: tab._server_started or task.done())
+                    assert tab._server_started, tab._server_error
+                    assert not tab.original_qrcode_pixmap.isNull()
+                    uri = parse_qs(urlsplit(generate.call_args.args[0]).query)["url"][0]
+                    ctrl = tab.main_window.controller
+                    for attempt in range(2):
+                        async with connect(uri, proxy=None) as ws:
+                            async def read():
+                                return json.loads(await asyncio.wait_for(ws.recv(), 2))
+                            assert (await read())["type"] == "hello"
+                            assert (await read())["type"] == "controller_attached"
+                            assert not tab.main_window.app_status_online
+                            device = dict(type="COYOTE_030", slotId=str(attempt),
+                                          props=dict(intensityA=0, intensityB=0),
+                                          slotState=dict(hasDevice=True, channelA=dict(intensityMax=20),
+                                                         channelB=dict(intensityMax=50)))
+                            await ws.send(json.dumps(dict(type="message", data=dict(
+                                t="ev", ev="devices.snapshot", devices=[device]))))
+                            await wait_for(lambda: tab.main_window.app_status_online)
+                            assert ctrl.last_strength.b_limit == 50
+                            if attempt == 0:
+                                assert await ctrl.emergency_stop("test")
+                            assert ctrl.emergency_active
+                            for channel in (0, 1):
+                                clear, zero = (await read())["data"], (await read())["data"]
+                                assert clear["m"] == "device.op.clear"
+                                assert zero["data"] == dict(t=7, v=0, c=channel, s=str(attempt), im=True)
+                        await wait_for(lambda: not tab.main_window.app_status_online)
+                        assert ctrl.last_strength is None
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                service.stop.assert_awaited_once()
+                assert tab.main_window.controller is None
+        asyncio.run(run())
+
+    def test_loopback_qr_reconnect_while_emergency_latched(self):
+        import json
+        import socket
+        from websockets.asyncio.client import connect
+
+        tab = self.create_tab()
+        async def wait_for(condition):
+            async with asyncio.timeout(4):
+                while not condition():
+                    await asyncio.sleep(0.01)
+
+        async def scenario():
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            uri = f"ws://127.0.0.1:{port}"
+            service = Mock(start=AsyncMock(return_value=17001), stop=AsyncMock(), is_running=False)
+            with patch('services.oscquery_service.OSCQueryService', return_value=service):
+                task = asyncio.create_task(tab.run_server("127.0.0.1", port, None))
+                try:
+                    await wait_for(lambda: tab._server_started or task.done())
+                    assert tab._server_started, tab._server_error
+                    assert not tab.original_qrcode_pixmap.isNull()
+                    ctrl = tab.main_window.controller
+                    for attempt in range(2):
+                        async with connect(uri, proxy=None) as ws:
+                            welcome = json.loads(await asyncio.wait_for(ws.recv(), 2))
+                            ids = dict(clientId=str(ctrl.client.client_id), targetId=welcome["clientId"])
+                            await ws.send(json.dumps(dict(type="bind", message="DGLAB", **ids)))
+                            assert json.loads(await asyncio.wait_for(ws.recv(), 2))["message"] == "200"
+                            assert not tab.main_window.app_status_online
+                            await ws.send(json.dumps(dict(type="msg", message="strength-0+0+25+60", **ids)))
+                            await wait_for(lambda: tab.main_window.app_status_online)
+                            assert ctrl.last_strength.a_limit == 25
+                            if attempt == 0:
+                                assert await ctrl.emergency_stop("test")
+                            assert ctrl.emergency_active
+                            replies = [json.loads(await asyncio.wait_for(ws.recv(), 2))["message"] for _ in range(4)]
+                            assert replies == ["strength-1+2+0", "clear-1", "strength-2+2+0", "clear-2"]
+                        await wait_for(lambda: not tab.main_window.app_status_online)
+                        assert ctrl.last_strength is None
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                service.stop.assert_awaited_once()
+                assert tab.main_window.controller is None
+                assert tab.original_qrcode_pixmap is None
+        asyncio.run(scenario())
+
+
+    def fake_server(self, blocker):
+        async def events():
             await blocker.wait()
             if False:
                 yield
-
-        client.data_generator = data_generator
         server = Mock()
-        server.new_local_client.return_value = client
+        server.events = events
         server.__aenter__ = AsyncMock(return_value=server)
         server.__aexit__ = AsyncMock(return_value=False)
         return server
@@ -166,7 +285,7 @@ class NetworkConfigTests(unittest.TestCase):
             service.stop = AsyncMock()
             service.is_running = False
             server = self.fake_server(asyncio.Event())
-            with patch('gui.network_config_tab.DGLabWSServer', return_value=server), \
+            with patch('gui.network_config_tab.open_backend', return_value=server), \
                  patch('services.oscquery_service.OSCQueryService', return_value=service), \
                  patch('gui.network_config_tab.osc_server.AsyncIOOSCUDPServer') as udp_server, \
                  patch('gui.network_config_tab.DGLabController') as controller, \
@@ -198,7 +317,7 @@ class NetworkConfigTests(unittest.TestCase):
             udp_server_instance = Mock()
             udp_server_instance.create_serve_endpoint = AsyncMock(return_value=(transport, Mock()))
             osc_client = Mock()
-            with patch('gui.network_config_tab.DGLabWSServer', return_value=server), \
+            with patch('gui.network_config_tab.open_backend', return_value=server), \
                  patch('services.oscquery_service.OSCQueryService') as query, \
                  patch('gui.network_config_tab.osc_server.AsyncIOOSCUDPServer',
                        return_value=udp_server_instance) as udp_server, \
@@ -241,7 +360,7 @@ class NetworkConfigTests(unittest.TestCase):
             service.vrc_discovered = True
             service.get_vrc_client.return_value.endpoint = ('127.0.0.1', 16002)
             server = self.fake_server(asyncio.Event())
-            with patch('gui.network_config_tab.DGLabWSServer', return_value=server), \
+            with patch('gui.network_config_tab.open_backend', return_value=server), \
                  patch('services.oscquery_service.OSCQueryService', return_value=service), \
                  patch('gui.network_config_tab.osc_server.AsyncIOOSCUDPServer') as udp_server, \
                  patch('gui.network_config_tab.DGLabController') as controller, \
@@ -284,7 +403,7 @@ class NetworkConfigTests(unittest.TestCase):
             service.osc_port = 15003
             service.vrc_discovered = False
             server = self.fake_server(asyncio.Event())
-            with patch('gui.network_config_tab.DGLabWSServer', return_value=server), \
+            with patch('gui.network_config_tab.open_backend', return_value=server), \
                  patch('services.oscquery_service.OSCQueryService', return_value=service), \
                  patch('gui.network_config_tab.DGLabController') as controller, \
                  patch.object(tab, 'generate_qrcode'), patch.object(tab, 'update_qrcode'):

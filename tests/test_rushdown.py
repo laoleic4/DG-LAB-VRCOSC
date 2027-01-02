@@ -14,7 +14,7 @@ if SRC_DIR not in sys.path:
 from PySide6.QtWidgets import QApplication
 
 from i18n import set_language
-from pydglab_ws import Channel, StrengthOperationType
+from services.device_types import Channel, StrengthOperationType
 from rushdown_log_watcher import (
     RushdownEvent,
     RushdownLogWatcher,

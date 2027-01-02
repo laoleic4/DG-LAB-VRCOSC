@@ -47,7 +47,8 @@ network_tab:
   get_public_ip: "パブリックIPを取得する"
   please_enter_valid_ip: "有効なIPを入力してください"
   connection_mode: "接続方式"
-  mode_websocket: "WebSocket（アプリのQRコード）"
+  mode_websocket: "WebSocket V3（アプリのQRコード）"
+  mode_websocket_v4: "WebSocket V4（アプリのQRコード）"
   mode_bluetooth: "Bluetooth 直接接続（V3 本体）"
   mode_bluetooth_v2: "Bluetooth 直接接続（V2 本体・実験的）"
 

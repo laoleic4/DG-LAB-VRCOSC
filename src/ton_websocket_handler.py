@@ -28,7 +28,7 @@ class WebSocketClient(QObject):
         self._closing = False
         while not self._closing:
             try:
-                async with websockets.connect(self.url) as ws:
+                async with websockets.connect(self.url, proxy=None) as ws:
                     self.websocket = ws
                     self._last_error = None
                     logger.info(f"已连接 ToN WebSocket: {self.url}")

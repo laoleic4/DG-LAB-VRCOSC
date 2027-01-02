@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from command_types import CommandType
 from i18n import translate as _
 from pulse_data import PULSE_NAME
-from pydglab_ws import Channel, StrengthOperationType
+from services.device_types import Channel, StrengthOperationType
 from rushdown_log_watcher import RushdownEvent, RushdownLogWatcher
 
 logger = logging.getLogger(__name__)

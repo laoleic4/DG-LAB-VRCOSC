@@ -47,7 +47,8 @@ network_tab:
   get_public_ip: "获取公网IP"
   please_enter_valid_ip: "请输入有效的IP地址"
   connection_mode: "连接方式"
-  mode_websocket: "WebSocket（App 扫码）"
+  mode_websocket: "WebSocket V3（App 扫码）"
+  mode_websocket_v4: "WebSocket V4（App 扫码）"
   mode_bluetooth: "蓝牙直连（V3 主机）"
   mode_bluetooth_v2: "蓝牙直连（V2 主机 · 实验性）"
 

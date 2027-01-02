@@ -1,6 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
+import ssl
+from pathlib import Path
+
+# Include the SSL runtime data if this Python distribution requires it.
+ssl_aux = Path(ssl.__file__).with_name("codex-rejected-cas.pem")
 
 # 获取项目根目录
 project_root = os.path.dirname(os.path.abspath(SPEC))
@@ -12,7 +17,7 @@ a = Analysis(
     ['src/app.py'],
     pathex=[os.path.join(project_root, 'src')],
     binaries=[],
-    datas=[
+    datas=([(str(ssl_aux), ".")] if ssl_aux.is_file() else []) + [
         # Keep build identity inside the executable as well as beside it in the ZIP.
         (build_metadata, '.'),
         (os.path.join(project_root, 'src', 'resources', 'install_update.ps1'), 'resources'),
@@ -24,6 +29,7 @@ a = Analysis(
         (os.path.join(project_root, 'docs', 'images', 'fish-cake.ico'), 'docs/images'),
     ],
     hiddenimports=[
+        'websockets.asyncio.client',
         # bleak 的后端在运行时按平台动态导入，PyInstaller 无法静态发现
         'bleak',
         'bleak.backends.characteristic',
@@ -33,7 +39,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['PyQt5', 'PyQt6', 'PySide2'],
+    excludes=['pydglab_ws', 'PyQt5', 'PyQt6', 'PySide2'],
     noarchive=False,
 )
 

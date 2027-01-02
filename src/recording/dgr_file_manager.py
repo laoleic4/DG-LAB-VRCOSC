@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from pydglab_ws import Channel
+from services.device_types import Channel
 
 from .recording_models import (
     RecordingSession,

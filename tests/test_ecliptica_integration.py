@@ -19,7 +19,7 @@ from ecliptica_log_watcher import (
 )
 from gui.ecliptica_tab import EclipticaTab
 from gui.game_integration_tab import GameIntegrationTab
-from pydglab_ws import Channel
+from services.device_types import Channel
 
 
 @pytest.fixture(scope="module")

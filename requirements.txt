@@ -1,4 +1,4 @@
-pydglab-ws
+pydantic>=2.7.1,<3
 qrcode
 python-osc
 colorlog
@@ -7,7 +7,8 @@ pyyaml
 psutil
 PySide6
 qasync
-websockets
+dglab-kit-python==0.1.2
+websockets==17.4
 aiohttp
 requests
 packaging

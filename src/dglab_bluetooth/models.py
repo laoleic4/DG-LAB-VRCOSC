@@ -97,7 +97,7 @@ class StrengthParsingMethod(IntEnum):
 
 
 class BluetoothStrengthOperationType(IntEnum):
-    """蓝牙协议层强度操作类型（与 pydglab_ws.StrengthOperationType 数值一致）"""
+    """蓝牙协议层强度操作类型（与 DG-LAB.StrengthOperationType 数值一致）"""
 
     DECREASE = 0
     INCREASE = 1

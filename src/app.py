@@ -56,7 +56,7 @@ class MainWindow(QMainWindow):
         if 'language' in self.settings:
             set_language(self.settings['language'])
             
-        self.setWindowTitle(_("main.title"))
+        self.setWindowTitle(_("main.title") + " · WS C / DG-LAB SDK")
         self.setGeometry(300, 300, 900, 470)
 
         # 设置窗口图标
@@ -416,7 +416,7 @@ class MainWindow(QMainWindow):
     def update_ui_language(self):
         """更新UI上的所有文本为当前语言"""
         # 更新窗口标题
-        self.setWindowTitle(_("main.title"))
+        self.setWindowTitle(_("main.title") + " · WS C / DG-LAB SDK")
         
         # 更新选项卡标题
         self.tab_widget.setTabText(0, _("main.tabs.network"))

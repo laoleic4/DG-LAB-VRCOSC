@@ -6,7 +6,8 @@ import math
 import time
 
 from PySide6.QtCore import QObject, Signal
-from pydglab_ws import StrengthData, FeedbackButton, Channel, StrengthOperationType, RetCode, DGLabWSServer
+from services.device_types import Channel, StrengthOperationType
+from services.ws_session import WebSocketSession
 from pulse_data import PULSE_DATA, PULSE_NAME, is_imported_pulse
 from pulse_file.importer import split_for_send
 
@@ -92,7 +93,7 @@ class DGLabController:
     def __init__(self, client, osc_client, ui_callback=None):
         """
         初始化 DGLabController 实例
-        :param client: DGLabWSServer 的客户端实例
+        :param client: App 会话或蓝牙客户端
         :param osc_client: 用于发送 OSC 回复的客户端实例
         :param is_dynamic_bone_mode 强度控制模式，交互模式通过动骨和Contact控制输出强度，非动骨交互模式下仅可通过按键控制输出
         此处的默认参数会被 UI 界面的默认参数覆盖
@@ -196,6 +197,28 @@ class DGLabController:
             for channel, value in ((Channel.A, data.a), (Channel.B, data.b)):
                 self.channel_states[channel]["current_strength"] = 0 if self.emergency_active else value
 
+    def disconnect_app(self):
+        """Invalidate pending work and release previous App state, preserving the panic latch."""
+        self.app_status_online = False
+        self.output_epoch += 1
+        self._discard_pending_commands()
+        self.command_sources.clear()
+        self.last_strength = None
+        self.data_updated_event.clear()
+        self.invalidate_sps_target()
+        self.pulse_last_update_time.clear()
+        for task in (self.chatbox_toggle_timer, self.mode_toggle_timer):
+            if task:
+                task.cancel()
+        for state in self.channel_states.values():
+            state.update(current_strength=0, target_strength=0, last_command_source=None,
+                         last_command_time=0)
+        self._last_osc_feedback.clear()
+        self.sync_osc_feedback()
+
+    def _transport_ready(self):
+        return not isinstance(self.client, WebSocketSession) or self.client.ready
+
     async def close(self):
         """Release this session's background work without sending device commands."""
         self.output_epoch += 1
@@ -232,7 +255,7 @@ class DGLabController:
             await asyncio.sleep(3)  # 每 x 秒发送一次
 
     def pulse_allowed(self, epoch):
-        return not self.emergency_active and self.output_epoch == epoch
+        return self._transport_ready() and not self.emergency_active and self.output_epoch == epoch
 
     async def send_pulse_chunks(self, channel, chunks, epoch, *, paced=True):
         """调用者持有波形锁。急停不等待此锁，旧任务在每次设备调用前检查。"""
@@ -780,6 +803,8 @@ class DGLabController:
 
         :return: 命令是否已入队（急停中或处于冷却期时返回 False）
         """
+        if not self._transport_ready():
+            return False
         if self.emergency_active:
             logger.debug(f"急停中，已忽略命令: {command_type.name}, 来源: {source_id}")
             return False
@@ -826,6 +851,8 @@ class DGLabController:
         :return: 设备指令是否全部发送成功
         """
         self.emergency_active = True
+        if isinstance(self.client, WebSocketSession):
+            self.client.cancel_pending_writes()
         self.output_epoch += 1
         self._discard_pending_commands()
         logger.warning(f"触发急停（来源: {reason}），A/B 通道强度归零并清空波形")
@@ -840,13 +867,28 @@ class DGLabController:
             state["last_command_time"] = now
         self.invalidate_sps_target()
 
+        if not self._transport_ready():
+            self.sync_osc_feedback()
+            return False
+
         success = True
         for channel in (Channel.A, Channel.B):
+            # V4 clear cancels all tasks on the channel, including a pending reset.
+            clear_first = (isinstance(self.client, WebSocketSession) and
+                           getattr(self.client.backend, "version", None) == 4)
+            if clear_first:
+                try:
+                    await self.client.clear_pulses(channel, emergency=True)
+                except Exception as e:
+                    success = False
+                    logger.error(f"急停：通道 {channel.name} 清空任务失败: {e}")
             try:
                 await self.client.set_strength(channel, StrengthOperationType.SET_TO, 0)
             except Exception as e:
                 success = False
                 logger.error(f"急停：通道 {channel.name} 强度归零失败: {e}")
+            if clear_first:
+                continue
             try:
                 await self.client.clear_pulses(channel)
             except Exception as e:
@@ -867,7 +909,7 @@ class DGLabController:
         logger.warning("已解除急停，强度保持为 0")
 
     def _is_command_enabled(self, command) -> bool:
-        if self.emergency_active:
+        if not self._transport_ready() or self.emergency_active:
             return False
         if command.command_type in (CommandType.IDLE_ZERO, CommandType.GAME_RELEASE):
             if command.operation != StrengthOperationType.SET_TO or command.value != 0:

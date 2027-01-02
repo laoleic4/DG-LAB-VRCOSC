@@ -31,7 +31,7 @@ from cheese_shocking_bridge import (
 )
 from command_types import CommandType
 from i18n import translate as _
-from pydglab_ws import Channel, StrengthOperationType
+from services.device_types import Channel, StrengthOperationType
 
 logger = logging.getLogger(__name__)
 

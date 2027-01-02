@@ -10,7 +10,7 @@ from abc import abstractmethod
 from datetime import datetime
 from typing import Dict, Optional
 
-from pydglab_ws import Channel
+from services.device_types import Channel
 
 from .recording_models import (
     RecordingState,

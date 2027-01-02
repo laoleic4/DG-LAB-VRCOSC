@@ -10,7 +10,7 @@ import asyncio
 import logging
 from typing import Optional
 
-from pydglab_ws import Channel
+from services.device_types import Channel
 
 from pulse_data import PULSE_DATA, PULSE_NAME
 from recording import (

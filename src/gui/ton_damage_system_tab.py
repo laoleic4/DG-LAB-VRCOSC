@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 
-from pydglab_ws import Channel, StrengthOperationType
+from services.device_types import Channel, StrengthOperationType
 from command_types import CommandType
 from i18n import translate as _
 

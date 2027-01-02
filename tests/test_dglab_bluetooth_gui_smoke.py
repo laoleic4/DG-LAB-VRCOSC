@@ -1,4 +1,4 @@
-"""GUI 层冒烟测试：用桩件替换 PySide6 / qasync / pydglab_ws 等依赖后导入模块。
+"""GUI 层冒烟测试：用桩件替换 PySide6 / qasync 等依赖后导入模块。
 
 本机（以及 CI 的精简环境）不一定装了 PySide6；这里验证的是
 「模块级依赖、类定义、接口完整性」，不启动真实窗口。
@@ -64,29 +64,6 @@ def _build_stub_modules():
     qasync.asyncio = _asyncio
     qasync.QEventLoop = type('QEventLoop', (_Widget,), {})
     modules['qasync'] = qasync
-
-    pydglab = types.ModuleType('pydglab_ws')
-
-    class _StrengthData:
-        def __init__(self, a=0, b=0, a_limit=200, b_limit=200):
-            self.a, self.b, self.a_limit, self.b_limit = a, b, a_limit, b_limit
-
-    class _Channel:
-        A = 'A'
-        B = 'B'
-
-    class _Op:
-        DECREASE = 0
-        INCREASE = 1
-        SET_TO = 2
-
-    pydglab.DGLabWSServer = type('DGLabWSServer', (_Widget,), {})
-    pydglab.RetCode = MagicMock()
-    pydglab.StrengthData = _StrengthData
-    pydglab.FeedbackButton = type('FeedbackButton', (_Widget,), {})
-    pydglab.Channel = _Channel
-    pydglab.StrengthOperationType = _Op
-    modules['pydglab_ws'] = pydglab
 
     psutil = types.ModuleType('psutil')
     psutil.net_if_addrs = lambda: {}

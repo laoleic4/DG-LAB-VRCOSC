@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 
 class BluetoothDGClientV2:
-    """DG-LAB V2 蓝牙直连客户端（pydglab_ws 兼容接口）"""
+    """DG-LAB V2 蓝牙直连客户端（DG-LAB 兼容接口）"""
 
     PROTOCOL_VERSION = "v2"
 

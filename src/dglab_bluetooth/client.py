@@ -1,6 +1,6 @@
-"""pydglab_ws 兼容的蓝牙直连客户端。
+"""DG-LAB 兼容的蓝牙直连客户端。
 
-把 MofuNadenade 版本的 V3 蓝牙控制器包装成与 ``pydglab_ws`` 客户端一致的最小接口，
+把 MofuNadenade 版本的 V3 蓝牙控制器包装成与 ``DG-LAB`` 客户端一致的最小接口，
 使得 ccvrc 版本中已有的 ``DGLabController``（命令队列、波形维护、强度映射）
 无需改动即可跑在蓝牙直连模式上：
 
@@ -28,29 +28,8 @@ from dglab_bluetooth.models import (
 
 logger = logging.getLogger(__name__)
 
-try:  # pragma: no cover - 运行环境通常已安装 pydglab-ws
-    from pydglab_ws import StrengthData as _StrengthData
-except Exception:  # noqa: BLE001 - 允许在未安装依赖时导入本模块
+from services.device_types import StrengthData as StrengthDataFactory
 
-    class _StrengthData:  # type: ignore[no-redef]
-        """pydglab_ws.StrengthData 的最小替代实现"""
-
-        def __init__(self, a: int = 0, b: int = 0, a_limit: int = 200, b_limit: int = 200):
-            self.a = a
-            self.b = b
-            self.a_limit = a_limit
-            self.b_limit = b_limit
-
-        def __repr__(self) -> str:
-            return (
-                f"StrengthData(a={self.a}, b={self.b}, "
-                f"a_limit={self.a_limit}, b_limit={self.b_limit})"
-            )
-
-
-StrengthDataFactory = _StrengthData
-
-# 协议层强度操作类型（与 pydglab_ws 数值一致：DECREASE=0, INCREASE=1, SET_TO=2）
 _OPERATION_BY_VALUE: Dict[int, BluetoothStrengthOperationType] = {
     0: BluetoothStrengthOperationType.DECREASE,
     1: BluetoothStrengthOperationType.INCREASE,
@@ -65,7 +44,7 @@ _OPERATION_BY_NAME: Dict[str, BluetoothStrengthOperationType] = {
 
 
 def _to_bt_channel(channel) -> BtChannel:
-    """把 pydglab_ws.Channel（或 'A' / 'B'）转换为协议层通道"""
+    """把 DG-LAB.Channel（或 'A' / 'B'）转换为协议层通道"""
     name = getattr(channel, 'name', None)
     if name in ('A', 'B'):
         return BtChannel[name]
@@ -86,7 +65,7 @@ def _to_bt_operation(operation_type) -> BluetoothStrengthOperationType:
 
 
 class BluetoothDGClient:
-    """蓝牙直连客户端（pydglab_ws 客户端子集）"""
+    """蓝牙直连客户端（DG-LAB 客户端子集）"""
 
     def __init__(
         self,

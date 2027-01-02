@@ -3,7 +3,7 @@
 把上游解析器产出的 List[PulseOperation] 包装成目标项目 PULSE_DATA 需要的
 "波形数据列表"，并处理单次发送长度限制：
 - 蓝牙侧 add_pulses 没有 BLE MTU 下的硬限制（dglab_bluetooth 以 100ms 一帧循环发送），
-  但 websocket 模式沿用 pydglab_ws，单次下发过长会被 App 拒绝。
+  但 websocket 模式沿用 DG-LAB，单次下发过长会被 App 拒绝。
 - 上游经验值：单次 add_pulses 超过约 100 个 PulseOperation 会失败（"压缩"/"节奏步伐"
   波形在 PULSE_DATA 中带注释"长波形容易超出单次发送的长度"，其长度为 21/26 步，
   以 *3/*5 重复后为 63-130 步）。

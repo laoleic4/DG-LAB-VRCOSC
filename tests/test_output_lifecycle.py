@@ -9,7 +9,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import pytest
 from PySide6.QtWidgets import QApplication
-from pydglab_ws import Channel, StrengthData, StrengthOperationType
+from services.device_types import Channel, StrengthData, StrengthOperationType
 from cheese_shocking_bridge import CheeseLogWatcher, CheeseShockEvent
 from command_types import CommandType
 from dglab_controller import DGLabController

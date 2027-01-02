@@ -9,7 +9,7 @@ import html
 import logging
 import time
 import os
-from pydglab_ws import Channel
+from services.device_types import Channel
 from pulse_data import PULSE_NAME
 from i18n import translate as _
 

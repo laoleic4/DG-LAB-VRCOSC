@@ -22,7 +22,7 @@ from cheese_shocking_bridge import (
 )
 from gui.cheese_shocking_tab import CheeseShockingTab
 from gui.game_integration_tab import GameIntegrationTab
-from pydglab_ws import Channel
+from services.device_types import Channel
 
 
 @pytest.fixture(scope="module")

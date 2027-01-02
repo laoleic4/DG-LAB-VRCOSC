@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt, QTimer, QPoint, QLocale
 import asyncio
 import logging
 
-from pydglab_ws import Channel, StrengthOperationType
+from services.device_types import Channel, StrengthOperationType
 from pulse_data import PULSE_NAME, register_imported_pulse
 from pulse_file.importer import dedupe_name
 from command_types import CommandType
@@ -603,7 +603,7 @@ class ControllerSettingsTab(QWidget):
             self.current_channel_label.setText(_("controller_tab.current_panel") + ": " + _("controller_tab.not_set"))
 
     def update_channel_strength_labels(self, strength_data):
-        logger.info(f"通道状态已更新 - A通道强度: {strength_data.a}, B通道强度: {strength_data.b}")
+        logger.debug(f"通道状态已更新 - A通道强度: {strength_data.a}, B通道强度: {strength_data.b}")
         if self.main_window.controller and self.main_window.controller.last_strength:
             # 仅当允许外部更新时更新 A 通道滑动条
             if self.allow_a_channel_update:
