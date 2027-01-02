@@ -128,7 +128,13 @@ class ControllerPlaybackHandler(BasePlaybackHandler):
 
     async def _send_snapshot(self, snapshot: RecordingSnapshot) -> None:
         """把单个快照下发给设备"""
-        if getattr(self._controller, "emergency_active", False):
+        epoch = getattr(self._controller, "output_epoch", 0)
+
+        def interrupted():
+            return (getattr(self._controller, "emergency_active", False) or
+                    epoch != getattr(self._controller, "output_epoch", 0))
+
+        if interrupted():
             return
         client = self._controller.client
         if client is None:
@@ -136,8 +142,14 @@ class ControllerPlaybackHandler(BasePlaybackHandler):
 
         for channel, channel_snapshot in snapshot.channels.items():
             try:
+                if interrupted():
+                    return
                 await client.clear_pulses(channel)
+                if interrupted():
+                    return
                 await client.add_pulses(channel, channel_snapshot.pulse_operation)
+                if interrupted():
+                    return
                 # 同步显示强度
                 state = self._controller.channel_states.get(channel)
                 if state is not None:

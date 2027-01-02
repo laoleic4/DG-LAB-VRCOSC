@@ -24,10 +24,12 @@ import uuid
 from enum import Enum
 
 class CommandType(Enum):
-    GUI_COMMAND = 0      # 优先级最高
+    IDLE_ZERO = -1       # 系统超时仅可归零，不依赖 GUI 开关
+    GUI_COMMAND = 0      # 手动输入中优先级最高
     PANEL_COMMAND = 1    # 面板命令
     INTERACTION_COMMAND = 2  # 交互命令
     TON_COMMAND = 3      # 游戏联动命令
+    GAME_RELEASE = 4     # 在已排队的游戏命令之后，仅清理本来源的输出
 
 class ChannelCommand:
     _seq_counter = itertools.count(1)

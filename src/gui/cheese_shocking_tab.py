@@ -407,13 +407,13 @@ class CheeseShockingTab(QWidget):
         self._http_detail = detail
         self._refresh_http_status()
 
-    def _active_controller(self):
+    def _active_controller(self, *, releasing=False):
         controller = getattr(self.main_window, "controller", None)
         if controller is None or not getattr(self.main_window, "app_status_online", False):
             return None
         if not controller.last_strength or getattr(controller, "emergency_active", False):
             return None
-        if not controller.enable_ton_commands:
+        if not releasing and not controller.enable_ton_commands:
             return None
         return controller
 
@@ -440,10 +440,14 @@ class CheeseShockingTab(QWidget):
         raw = self.strength_a_slider.value() if channel == Channel.A else self.strength_b_slider.value()
         return max(0, min(int(raw), int(limit)))
 
-    def _send_strength(self, controller, channel: Channel, target: int):
+    def _send_strength(self, controller, channel: Channel, target: int, *, releasing=False):
+        epoch = getattr(controller, "output_epoch", None)
+
         async def send():
+            if epoch != getattr(controller, "output_epoch", None):
+                return
             await controller.add_command(
-                CommandType.TON_COMMAND,
+                CommandType.GAME_RELEASE if releasing else CommandType.TON_COMMAND,
                 channel,
                 StrengthOperationType.SET_TO,
                 target,
@@ -491,7 +495,7 @@ class CheeseShockingTab(QWidget):
 
     def _on_countdown_tick(self):
         now = time.monotonic()
-        controller = self._active_controller()
+        controller = self._active_controller(releasing=True)
         any_active = False
 
         for ch in (Channel.A, Channel.B):
@@ -503,7 +507,7 @@ class CheeseShockingTab(QWidget):
                 if self._active_sent[ch]:
                     self._active_sent[ch] = False
                     if controller is not None:
-                        self._send_strength(controller, ch, 0)
+                        self._send_strength(controller, ch, 0, releasing=True)
             else:
                 any_active = True
 
@@ -513,13 +517,13 @@ class CheeseShockingTab(QWidget):
 
     def _stop_active_shocks(self):
         self._countdown_timer.stop()
-        controller = self._active_controller()
+        controller = self._active_controller(releasing=True)
         for ch in (Channel.A, Channel.B):
             self._channel_deadline[ch] = 0.0
             if self._active_sent[ch]:
                 self._active_sent[ch] = False
                 if controller is not None:
-                    self._send_strength(controller, ch, 0)
+                    self._send_strength(controller, ch, 0, releasing=True)
         self._refresh_info_labels()
 
     def stop_linkage(self):

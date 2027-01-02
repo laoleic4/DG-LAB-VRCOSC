@@ -674,6 +674,7 @@ class NetworkConfigTab(QWidget):
             osc_client = udp_client.SimpleUDPClient("127.0.0.1", 9000)
 
         controller = DGLabController(client, osc_client, self.main_window)
+        self._attached_client = client
         self.main_window.controller = controller
         logger.info("DGLabController 已初始化")
 
@@ -786,11 +787,14 @@ class NetworkConfigTab(QWidget):
         回调里不捕获 controller，而是每次都取 main_window.controller，
         这样设备重连、控制器被重建之后回调依然指向有效实例。
         """
-        if getattr(self, '_bluetooth_strength_wired', False):
+        self._attached_client = client
+        if getattr(self, '_wired_bluetooth_client', None) is client:
             return
-        self._bluetooth_strength_wired = True
+        self._wired_bluetooth_client = client
 
         async def on_strength(data):
+            if self._attached_client is not client:
+                return
             active = self.main_window.controller
             if active is None:
                 return
@@ -812,6 +816,8 @@ class NetworkConfigTab(QWidget):
             low_battery_notified = {'sent': False}
 
             async def on_battery(level):
+                if self._attached_client is not client:
+                    return
                 active = self.main_window.controller
                 if active is None:
                     return

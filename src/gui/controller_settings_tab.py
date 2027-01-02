@@ -674,6 +674,9 @@ class ControllerSettingsTab(QWidget):
         if self.main_window.controller:
             controller = self.main_window.controller
             controller.enable_ton_commands = bool(state)
+            cheese = getattr(self.main_window, "cheese_shocking_tab", None)
+            if not state and cheese is not None:
+                cheese._stop_active_shocks()
             logger.info(f"游戏联动命令已{'启用' if state else '禁用'}")
 
     def update_adjust_strength_step(self, value):

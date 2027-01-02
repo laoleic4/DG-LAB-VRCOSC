@@ -566,14 +566,13 @@ class PulseEditorTab(QWidget):
         if not ops:
             return
 
+        epoch = controller.output_epoch
+
         async def _send():
             try:
                 async with controller.pulse_update_lock:
-                    await controller.client.clear_pulses(channel)
-                    for chunk in split_for_send(ops):
-                        await controller.client.add_pulses(channel, *chunk)
-                        await asyncio.sleep(0.05)
-                    controller.pulse_last_update_time[channel] = asyncio.get_event_loop().time()
+                    if not await controller.send_pulse_chunks(channel, split_for_send(ops), epoch):
+                        return
                 logger.info(f"测试下发波形到 {channel.name} 通道 ({len(ops)} 步)")
             except Exception as e:
                 logger.error(f"测试下发波形失败 ({channel.name}): {e}")

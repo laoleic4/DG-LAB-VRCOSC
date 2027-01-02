@@ -101,7 +101,9 @@ class DGLabController:
         self.osc_client = osc_client
         self.main_window = ui_callback  # 保留参数兼容旧调用方，控制器不再直接操作 UI 控件
         self.signals = ControllerSignals()
-        self.last_strength = None  # 记录上次的强度值, 从 app更新, 包含 a b a_limit b_limit
+        self._last_strength = None
+        self._report_revision = 0
+        self.output_epoch = 0  # 急停或关闭会话时，废弃尚未发送的波形
         self.app_status_online = False  # App 端在线情况
         # 功能控制参数
         self.pulse_mode_a = 0  # pulse mode for Channel A (双向 - 更新名称)
@@ -112,8 +114,8 @@ class DGLabController:
         self.fire_mode_active = False  # 标记当前是否在进行开火操作
         self.fire_mode_lock = asyncio.Lock()  # 一键开火模式锁
         self.data_updated_event = asyncio.Event()  # 数据更新事件
-        self.fire_mode_origin_strength_a = 0  # 进入一键开火模式前的强度值
-        self.fire_mode_origin_strength_b = 0
+        self._fire_channel = None
+        self._fire_origin = 0
         self.enable_chatbox_status = 1  # ChatBox 发送状态 (双向，游戏内暂无直接开关变量)
         self.chatbox_compact_mode = False  # ChatBox 精简显示模式
         self.chatbox_only_on_change = False  # ChatBox 仅状态变化时发送
@@ -181,8 +183,22 @@ class DGLabController:
             }
         }
 
+    @property
+    def last_strength(self):
+        return self._last_strength
+
+    @last_strength.setter
+    def last_strength(self, data):
+        """WebSocket 与蓝牙共用回报处理，目标值仍由命令队列维护。"""
+        self._last_strength = data
+        self._report_revision += 1
+        if data is not None:
+            for channel, value in ((Channel.A, data.a), (Channel.B, data.b)):
+                self.channel_states[channel]["current_strength"] = 0 if self.emergency_active else value
+
     async def close(self):
         """Release this session's background work without sending device commands."""
+        self.output_epoch += 1
         self.app_status_online = False
         self.signals.blockSignals(True)
         tasks = [
@@ -215,80 +231,59 @@ class DGLabController:
                 await asyncio.sleep(5)  # 延迟后重试
             await asyncio.sleep(3)  # 每 x 秒发送一次
 
+    def pulse_allowed(self, epoch):
+        return not self.emergency_active and self.output_epoch == epoch
+
+    async def send_pulse_chunks(self, channel, chunks, epoch, *, paced=True):
+        """调用者持有波形锁。急停不等待此锁，旧任务在每次设备调用前检查。"""
+        if not self.pulse_allowed(epoch):
+            return False
+        await self.client.clear_pulses(channel)
+        for chunk in chunks:
+            if not self.pulse_allowed(epoch):
+                return False
+            await self.client.add_pulses(channel, *chunk)
+            if paced:
+                await asyncio.sleep(0.05)
+        if not self.pulse_allowed(epoch):
+            return False
+        self.pulse_last_update_time[channel] = asyncio.get_running_loop().time()
+        return True
+
+    async def _send_selected_pulse(self, channel, index, epoch):
+        try:
+            name = PULSE_NAME[index]
+            data = PULSE_DATA[name]
+            imported = is_imported_pulse(index)
+            if imported:
+                chunks = split_for_send(data)
+            else:
+                repeats = 3 if name in ("压缩", "节奏步伐") else 5
+                chunks = (data * repeats,)
+            await self.send_pulse_chunks(channel, chunks, epoch, paced=imported)
+        except Exception:
+            self.pulse_last_update_time.pop(channel, None)
+            logger.exception("通道 %s 波形发送失败", channel.name)
+
     async def periodic_send_pulse_data(self):
-        """
-        波形维护后台任务：当波形超过3秒未被更新时发送更新
-        该任务直接作为系统维护任务运行，不通过命令队列
-        """
+        """周期刷新波形，急停前排队的任务在解除后也不得继续。"""
         while True:
             try:
-                if self.last_strength and not self.emergency_active:  # 当收到设备状态后再发送波形；急停期间不下发
-                    current_time = asyncio.get_event_loop().time()
-                    
-                    # 使用锁防止并发访问
+                if self.last_strength and not self.emergency_active:
+                    epoch = self.output_epoch
                     async with self.pulse_update_lock:
-                        # 检查A通道是否需要更新（距离上次更新时间超过3秒）
-                        if Channel.A not in self.pulse_last_update_time or \
-                           current_time - self.pulse_last_update_time.get(Channel.A, 0) > 3:
-                            
-                            logger.info(f"波形维护：更新A通道波形: {PULSE_NAME[self.pulse_mode_a]}")
-                            # A 通道发送当前设定波形
-                            specific_pulse_data_a = PULSE_DATA[PULSE_NAME[self.pulse_mode_a]]
-                            await self.client.clear_pulses(Channel.A)
-                            
-                            try:
-                                if is_imported_pulse(self.pulse_mode_a):
-                                    for chunk in split_for_send(specific_pulse_data_a):
-                                        await self.client.add_pulses(Channel.A, *chunk)
-                                        await asyncio.sleep(0.05)
-                                elif PULSE_NAME[self.pulse_mode_a] == '压缩' or PULSE_NAME[self.pulse_mode_a] == '节奏步伐':
-                                    await self.client.add_pulses(Channel.A, *(specific_pulse_data_a * 3))
-                                else:
-                                    await self.client.add_pulses(Channel.A, *(specific_pulse_data_a * 5))
-                                
-                                # 只有在成功发送波形后才更新时间戳
-                                self.pulse_last_update_time[Channel.A] = current_time
-                            except Exception as e:
-                                logger.error(f"A通道波形发送失败: {e}")
-                                # 发送失败时删除时间戳，促使下次循环再次尝试
-                                if Channel.A in self.pulse_last_update_time:
-                                    del self.pulse_last_update_time[Channel.A]
-                        
-                        # 给设备一点时间处理
-                        await asyncio.sleep(0.1)
-                        
-                        # 检查B通道是否需要更新（距离上次更新时间超过3秒）
-                        if Channel.B not in self.pulse_last_update_time or \
-                           current_time - self.pulse_last_update_time.get(Channel.B, 0) > 3:
-                            
-                            logger.info(f"波形维护：更新B通道波形: {PULSE_NAME[self.pulse_mode_b]}")
-                            # B 通道发送当前设定波形
-                            specific_pulse_data_b = PULSE_DATA[PULSE_NAME[self.pulse_mode_b]]
-                            await self.client.clear_pulses(Channel.B)
-                            
-                            try:
-                                if is_imported_pulse(self.pulse_mode_b):
-                                    for chunk in split_for_send(specific_pulse_data_b):
-                                        await self.client.add_pulses(Channel.B, *chunk)
-                                        await asyncio.sleep(0.05)
-                                elif PULSE_NAME[self.pulse_mode_b] == '压缩' or PULSE_NAME[self.pulse_mode_b] == '节奏步伐':
-                                    await self.client.add_pulses(Channel.B, *(specific_pulse_data_b * 3))
-                                else:
-                                    await self.client.add_pulses(Channel.B, *(specific_pulse_data_b * 5))
-                                
-                                # 只有在成功发送波形后才更新时间戳
-                                self.pulse_last_update_time[Channel.B] = current_time
-                            except Exception as e:
-                                logger.error(f"B通道波形发送失败: {e}")
-                                # 发送失败时删除时间戳，促使下次循环再次尝试
-                                if Channel.B in self.pulse_last_update_time:
-                                    del self.pulse_last_update_time[Channel.B]
-            except Exception as e:
-                logger.error(f"periodic_send_pulse_data 任务中发生错误: {e}")
-                # 发生任何异常时清空所有时间戳，确保下次循环重新尝试发送所有波形
-                self.pulse_last_update_time = {}
-                await asyncio.sleep(5)  # 延迟后重试
-            await asyncio.sleep(3)  # 每 x 秒检查一次
+                        for channel in (Channel.A, Channel.B):
+                            if not self.pulse_allowed(epoch):
+                                break
+                            last = self.pulse_last_update_time.get(channel)
+                            if last is None or asyncio.get_running_loop().time() - last > 3:
+                                index = self.pulse_mode_a if channel == Channel.A else self.pulse_mode_b
+                                await self._send_selected_pulse(channel, index, epoch)
+                            if channel == Channel.A:
+                                await asyncio.sleep(0.1)
+            except Exception:
+                logger.exception("周期波形维护失败")
+            await asyncio.sleep(3)
 
     async def handle_osc_message_pad(self, address, *args):
         """
@@ -312,7 +307,9 @@ class DGLabController:
                 logger.info(f"更新一键开火强度为 {self.fire_mode_strength_step}")
                 self.signals.fire_step_changed.emit(self.fire_mode_strength_step)
             elif address == "/avatar/parameters/SoundPad/PanelControl":
-                await self.set_panel_control(value)
+                # 旧版面板会广播该参数，控制开关由本机设置管理。
+                logger.debug("忽略已停用的 PanelControl 参数: %s", value)
+                return
             
             # 按键功能转换为命令
             if address == "/avatar/parameters/SoundPad/Button/1":
@@ -507,31 +504,9 @@ class DGLabController:
             logger.info(f"急停中，暂不下发波形 {channel} {PULSE_NAME[pulse_index]}")
             return
         
-        # 使用锁确保波形更新的原子性
+        epoch = self.output_epoch
         async with self.pulse_update_lock:
-            try:
-                logger.info(f"发送波形 {channel} {PULSE_NAME[pulse_index]}")
-                await self.client.clear_pulses(channel)  # 清空当前的生效的波形队列
-                
-                specific_pulse_data = PULSE_DATA[PULSE_NAME[pulse_index]]
-                
-                if is_imported_pulse(pulse_index):
-                    # 导入波形：按单次发送上限分块下发，不做重复（波形自身长度即真实时长）
-                    for chunk in split_for_send(specific_pulse_data):
-                        await self.client.add_pulses(channel, *chunk)
-                        await asyncio.sleep(0.05)  # 块间隔，避免 App 端处理过载
-                elif PULSE_NAME[pulse_index] == '压缩' or PULSE_NAME[pulse_index] == '节奏步伐':
-                    await self.client.add_pulses(channel, *(specific_pulse_data * 3))
-                else:
-                    await self.client.add_pulses(channel, *(specific_pulse_data * 5))
-                
-                # 记录最后更新时间
-                self.pulse_last_update_time[channel] = asyncio.get_event_loop().time()
-            except Exception as e:
-                logger.error(f"设置波形时发生错误: {e}")
-                # 在错误发生时强制下一次周期性更新尝试刷新
-                if channel in self.pulse_last_update_time:
-                    del self.pulse_last_update_time[channel]
+            await self._send_selected_pulse(channel, pulse_index, epoch)
 
     async def chatbox_toggle_timer_handle(self):
         """1秒计时器 计时结束后切换 Chatbox 状态"""
@@ -599,36 +574,33 @@ class DGLabController:
 
     async def strength_fire_mode(self, value, channel, strength, last_strength_mod=None):
         """通过命令队列处理一键开火命令"""
-        if not self.last_strength and not last_strength_mod:
-            logger.warning("没有获取到当前强度信息，无法执行一键开火")
-            return
-        
-        if value:  # 按下开火
-            async with self.fire_mode_lock:
-                # 记录当前强度
-                if channel == Channel.A:
-                    self.fire_mode_origin_strength_a = self.channel_states[Channel.A]["current_strength"]
-                else:
-                    self.fire_mode_origin_strength_b = self.channel_states[Channel.B]["current_strength"]
-                
-                # 发送开火命令
-                await self.add_command(CommandType.PANEL_COMMAND,
-                                      channel,
-                                      StrengthOperationType.SET_TO,
-                                      strength + self.channel_states[channel]["current_strength"],
-                                      "panel_fire_start")
-                self.fire_mode_active = True
-        else:  # 松开按钮，恢复原强度
-            async with self.fire_mode_lock:
-                if self.fire_mode_active:
-                    # 恢复原强度
-                    original_strength = self.fire_mode_origin_strength_a if channel == Channel.A else self.fire_mode_origin_strength_b
-                    await self.add_command(CommandType.PANEL_COMMAND,
-                                          channel,
-                                          StrengthOperationType.SET_TO,
-                                          original_strength,
-                                          "panel_fire_end")
-                    self.fire_mode_active = False
+        async with self.fire_mode_lock:
+            if self.emergency_active:
+                return
+            if value:
+                if self.fire_mode_active or not self.enable_panel_commands:
+                    return
+                data = self.last_strength or last_strength_mod
+                if data is None:
+                    return
+                limit = data.a_limit if channel == Channel.A else data.b_limit
+                origin = self.channel_states[channel]["current_strength"]
+                accepted = await self.add_command(
+                    CommandType.PANEL_COMMAND, channel, StrengthOperationType.SET_TO,
+                    max(0, min(origin + strength, limit)), "panel_fire_start")
+                if accepted:
+                    self._fire_channel = channel
+                    self._fire_origin = origin
+                    self.fire_mode_active = True
+            elif self.fire_mode_active:
+                # 松开必须匹配首次按下的通道，且不能把设备已调低的强度拉高。
+                channel = self._fire_channel
+                restore = min(self._fire_origin, self.channel_states[channel]["current_strength"])
+                await self.add_command(
+                    CommandType.PANEL_COMMAND, channel, StrengthOperationType.SET_TO,
+                    restore, "panel_fire_end")
+                self.fire_mode_active = False
+                self._fire_channel = None
 
     async def set_strength_step(self, value):
         """
@@ -794,11 +766,13 @@ class DGLabController:
             has_output = self.last_strength.a > 0 or self.last_strength.b > 0
         if not has_output:
             return
-        logger.warning(f"已连续 {self.idle_timeout_minutes} 分钟无操作，自动将 A/B 通道强度归零")
+        logger.warning(f"已连续 {self.idle_timeout_minutes} 分钟无操作，请求 A/B 通道归零")
+        self._discard_pending_commands()
+        self.invalidate_sps_target()
         self.last_activity_time = time.time()
         for channel in (Channel.A, Channel.B):
             await self.add_command(
-                CommandType.GUI_COMMAND, channel, StrengthOperationType.SET_TO, 0, "idle_auto_zero"
+                CommandType.IDLE_ZERO, channel, StrengthOperationType.SET_TO, 0, "idle_auto_zero"
             )
 
     async def add_command(self, command_type, channel, operation, value, source_id=None):
@@ -810,24 +784,38 @@ class DGLabController:
             logger.debug(f"急停中，已忽略命令: {command_type.name}, 来源: {source_id}")
             return False
         now = time.time()
+        cooldown_clock = time.perf_counter()
         source_key = f"{command_type.name}_{source_id or 'default'}"
         
         # 检查冷却时间（归零 SET_TO 0 豁免冷却，确保松手/归零立即生效不被吞掉）
         is_zero_set = operation == StrengthOperationType.SET_TO and value == 0
-        if not is_zero_set and source_key in self.command_sources:
+        if command_type in (CommandType.IDLE_ZERO, CommandType.GAME_RELEASE) and not is_zero_set:
+            return False
+        is_fire_release = command_type == CommandType.PANEL_COMMAND and source_id == "panel_fire_end"
+        if not is_zero_set and not is_fire_release and source_key in self.command_sources:
             last_time = self.command_sources[source_key]
             cooldown = self.source_cooldowns[command_type]
-            if now - last_time < cooldown:
+            if cooldown_clock - last_time < cooldown:
                 logger.debug(f"命令在冷却期内，已忽略: {command_type.name}, 来源: {source_id}")
                 return False  # 在冷却期内，忽略命令
         
         # 记录时间并加入队列
-        self.command_sources[source_key] = now
-        if source_id != "idle_auto_zero":
+        self.command_sources[source_key] = cooldown_clock
+        if command_type not in (CommandType.IDLE_ZERO, CommandType.GAME_RELEASE):
             self.last_activity_time = now
         await self.command_queue.put(ChannelCommand(command_type, channel, operation, value, source_id, now))
         logger.debug(f"已添加命令: {command_type.name}, 通道: {channel}, 操作: {operation}, 值: {value}")
         return True
+
+    def _discard_pending_commands(self):
+        self.fire_mode_active = False
+        self._fire_channel = None
+        while True:
+            try:
+                self.command_queue.get_nowait()
+                self.command_queue.task_done()
+            except asyncio.QueueEmpty:
+                return
 
     async def emergency_stop(self, reason="manual"):
         """
@@ -838,17 +826,10 @@ class DGLabController:
         :return: 设备指令是否全部发送成功
         """
         self.emergency_active = True
-        self.fire_mode_active = False
+        self.output_epoch += 1
+        self._discard_pending_commands()
         logger.warning(f"触发急停（来源: {reason}），A/B 通道强度归零并清空波形")
         self.signals.emergency_changed.emit(True, str(reason))
-
-        # 丢弃尚未执行的命令，避免急停后又被旧命令拉高
-        while True:
-            try:
-                self.command_queue.get_nowait()
-                self.command_queue.task_done()
-            except asyncio.QueueEmpty:
-                break
 
         now = time.time()
         for channel in (Channel.A, Channel.B):
@@ -888,9 +869,18 @@ class DGLabController:
     def _is_command_enabled(self, command) -> bool:
         if self.emergency_active:
             return False
+        if command.command_type in (CommandType.IDLE_ZERO, CommandType.GAME_RELEASE):
+            if command.operation != StrengthOperationType.SET_TO or command.value != 0:
+                return False
+            state = self.channel_states[command.channel]
+            return (command.command_type == CommandType.IDLE_ZERO or
+                    (state["last_command_source"] == command.source_id and
+                     state["last_command_time"] <= command.timestamp))
         if command.command_type == CommandType.GUI_COMMAND:
             return bool(self.enable_gui_commands)
         if command.command_type == CommandType.PANEL_COMMAND:
+            if command.source_id == "panel_fire_end" and command.operation == StrengthOperationType.SET_TO:
+                return True
             return bool(self.enable_panel_commands)
         if command.command_type == CommandType.INTERACTION_COMMAND:
             return bool(self.enable_interaction_commands)
@@ -900,7 +890,8 @@ class DGLabController:
 
     def _coalesce_set_to_command(self, command):
         """合并队列中同一通道积压的 SET_TO 命令，仅保留最新一条，避免高频更新拖慢响应"""
-        if command.operation != StrengthOperationType.SET_TO:
+        if (command.operation != StrengthOperationType.SET_TO or
+                command.command_type in (CommandType.IDLE_ZERO, CommandType.GAME_RELEASE)):
             return command
         requeue = []
         latest = command
@@ -911,6 +902,7 @@ class DGLabController:
                 break
             if (
                 nxt.channel == latest.channel
+                and nxt.command_type not in (CommandType.IDLE_ZERO, CommandType.GAME_RELEASE)
                 and nxt.operation == StrengthOperationType.SET_TO
                 and self._is_command_enabled(nxt)
                 and (nxt.timestamp, nxt.seq) >= (latest.timestamp, latest.seq)
@@ -926,53 +918,42 @@ class DGLabController:
         return latest
 
     async def process_commands(self):
-        """处理命令队列的主循环"""
+        """串行消费命令，回报到达后不能再用旧发送结果覆盖实际值。"""
         while True:
+            command = await self.command_queue.get()
             try:
-                command = await self.command_queue.get()
-
-                # 如果命令类型被禁用或急停中，则跳过处理
                 if not self._is_command_enabled(command):
-                    logger.debug(f"命令类型 {command.command_type.name} 已禁用，跳过处理")
-                    self.command_queue.task_done()
                     continue
-
                 command = self._coalesce_set_to_command(command)
-                
-                # 更新通道状态模型
-                channel_state = self.channel_states[command.channel]
-                channel_state["last_command_source"] = command.source_id
-                channel_state["last_command_time"] = command.timestamp
-                
-                # 根据命令类型和操作进行相应处理
-                if command.operation == StrengthOperationType.SET_TO:
-                    channel_state["target_strength"] = command.value
-                    await self.client.set_strength(command.channel, command.operation, command.value)
-                    logger.info(f"已设置通道 {command.channel.name} 强度为 {command.value}, 来源: {command.source_id}")
-                elif command.operation == StrengthOperationType.INCREASE:
-                    # 获取当前通道限制
-                    limit = self.last_strength.a_limit if command.channel == Channel.A else self.last_strength.b_limit
-                    # 计算新目标强度并应用
-                    new_strength = min(channel_state["current_strength"] + command.value, limit)
-                    channel_state["target_strength"] = new_strength
-                    await self.client.set_strength(command.channel, StrengthOperationType.SET_TO, new_strength)
-                    logger.info(f"已增加通道 {command.channel.name} 强度至 {new_strength}, 增量: {command.value}, 来源: {command.source_id}")
+                state = self.channel_states[command.channel]
+                target = command.value
+                if command.operation == StrengthOperationType.INCREASE:
+                    target = state["current_strength"] + command.value
                 elif command.operation == StrengthOperationType.DECREASE:
-                    # 计算新目标强度并应用
-                    new_strength = max(channel_state["current_strength"] - command.value, 0)
-                    channel_state["target_strength"] = new_strength
-                    await self.client.set_strength(command.channel, StrengthOperationType.SET_TO, new_strength)
-                    logger.info(f"已减少通道 {command.channel.name} 强度至 {new_strength}, 减量: {command.value}, 来源: {command.source_id}")
-                
-                # 更新当前强度记录
-                channel_state["current_strength"] = channel_state["target_strength"]
-                
-                # 完成命令处理
+                    target = state["current_strength"] - command.value
+                elif command.operation != StrengthOperationType.SET_TO:
+                    continue
+                limit = self.channel_limit(command.channel)
+                if command.command_type == CommandType.PANEL_COMMAND and command.source_id == "panel_fire_end":
+                    target = min(target, state["current_strength"])
+                if limit is None and command.operation == StrengthOperationType.INCREASE:
+                    continue
+                target = max(0, min(target, limit) if limit is not None else target)
+                epoch, revision = self.output_epoch, self._report_revision
+                await self.client.set_strength(command.channel, StrengthOperationType.SET_TO, target)
+                if epoch != self.output_epoch:
+                    continue
+                state["last_command_source"] = command.source_id
+                state["last_command_time"] = command.timestamp
+                state["target_strength"] = target
+                if revision == self._report_revision:
+                    state["current_strength"] = target
+                logger.info("通道 %s 目标强度 %s，来源 %s", command.channel.name, target, command.source_id)
+            except Exception:
+                logger.exception("处理命令时出错")
+                await asyncio.sleep(0.1)
+            finally:
                 self.command_queue.task_done()
-                
-            except Exception as e:
-                logger.error(f"处理命令时出错: {e}", exc_info=True)
-                await asyncio.sleep(0.1)  # 错误后短暂延迟
 
     async def handle_ton_damage(self, damage_value, damage_multiplier=1.0):
         """处理来自 ToN 游戏的伤害数据"""
