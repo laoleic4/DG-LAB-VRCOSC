@@ -1,4 +1,7 @@
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QTextEdit, QGroupBox, QLabel, QHBoxLayout, QFormLayout, QPushButton, QCheckBox
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QTextEdit, QGroupBox, QLabel, QHBoxLayout,
+    QPushButton, QScrollArea, QFrame,
+)
 from PySide6.QtGui import QTextCursor, QColor, QTextCharFormat
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 import copy
@@ -67,10 +70,10 @@ class LogViewerTab(QWidget):
         self.main_window = main_window
         self.dg_controller = None
 
-        self.layout = QFormLayout(self)
+        self.layout = QHBoxLayout(self)
         self.setLayout(self.layout)
 
-        # 日志显示框 - 使用 QGroupBox 包装
+        # 左侧：日志显示框 - 使用 QGroupBox 包装
         self.log_groupbox = QGroupBox(_("log_tab.simple_log"))
         self.log_groupbox.setCheckable(True)
         self.log_groupbox.setChecked(True)
@@ -85,8 +88,8 @@ class LogViewerTab(QWidget):
         log_layout.addWidget(self.log_text_edit)
         self.log_groupbox.setLayout(log_layout)
 
-        # 将 GroupBox 添加到主布局
-        self.layout.addWidget(self.log_groupbox)
+        # 将 GroupBox 添加到主布局（左侧占更大宽度）
+        self.layout.addWidget(self.log_groupbox, 3)
 
         # 设置日志处理器
         self.log_handler = QTextEditHandler(self.log_text_edit)
@@ -96,22 +99,30 @@ class LogViewerTab(QWidget):
         formatter = SimpleFormatter('%(asctime)s-%(levelname)s: %(message)s', datefmt='%H:%M:%S')
         self.log_handler.setFormatter(formatter)
 
-        # 增加可折叠的调试界面
+        # 右侧：可折叠的调试信息面板（带滚动区域，避免撑高窗口）
         self.debug_group = QGroupBox(_("log_tab.debug_info"))
         self.debug_group.setCheckable(True)
         self.debug_group.setChecked(False)  # 默认折叠状态
         self.debug_group.toggled.connect(self.toggle_debug_info)  # 连接信号槽
 
-        self.debug_layout = QHBoxLayout()
+        self.debug_layout = QVBoxLayout()
         self.debug_label = QLabel(_("log_tab.controller_params") + ":")
         self.debug_layout.addWidget(self.debug_label)
 
-        # 显示控制器的参数
+        # 显示控制器的参数（放入可滚动区域，顶部左对齐）
         self.param_label = QLabel(_("log_tab.loading_params"))
-        self.debug_layout.addWidget(self.param_label)
+        self.param_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.param_label.setWordWrap(True)
+
+        self.debug_scroll = QScrollArea()
+        self.debug_scroll.setWidgetResizable(True)
+        self.debug_scroll.setFrameShape(QFrame.NoFrame)
+        self.debug_scroll.setWidget(self.param_label)
+        self.debug_layout.addWidget(self.debug_scroll, 1)
 
         self.debug_group.setLayout(self.debug_layout)
-        self.layout.addRow(self.debug_group)
+        self.layout.addWidget(self.debug_group, 2)
+        self.toggle_debug_info(self.debug_group.isChecked())
 
         # 启动定时器，每秒刷新一次调试信息
         self.timer = QTimer(self)
@@ -147,9 +158,8 @@ class LogViewerTab(QWidget):
 
     def toggle_debug_info(self, checked):
         """当调试组被启用/禁用时折叠或展开内容"""
-        # 控制调试信息组中所有子组件的可见性，而不是整个调试组
-        for child in self.debug_group.findChildren(QWidget):
-            child.setVisible(checked)
+        self.debug_label.setVisible(bool(checked))
+        self.debug_scroll.setVisible(bool(checked))
 
     def update_debug_info(self):
         """更新调试信息"""
