@@ -83,7 +83,7 @@ class AboutTab(QWidget):
             "- 所有参与测试、使用本项目及贡献问题反馈的用户\n\n"
             "项目地址: https://github.com/laoleic4/DG-LAB-VRCOSC\n"
             "原项目: https://github.com/ccvrc/DG-LAB-VRCOSC\n"
-            "开源协议: GNU GPL v3.0 (详见 LICENSE 与 THIRD_PARTY_LICENSES.md)\n\n"
+            "开源协议: GNU GPL v3.0 (详见 LICENSE 与 NOTICE.md)\n\n"
             "使用的开源项目:\n"
             "- PySide6 (LGPL)\n"
             "- dglab-kit-python (GPL-3.0)\n"
